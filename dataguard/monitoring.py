@@ -120,15 +120,28 @@ def _local_summary(endpoint, summary):
     return text.strip()[:2000]
 
 
-def _narrative(incidents, enabled, endpoint):
+def _reporting_incomplete(snapshot):
+    kpi = snapshot.get(KPI) or {}
+    return kpi.get('health_flag') == 'incomplete' or any(
+        batch.get('resolution_state') == 'quarantined_missing_source'
+        for batch in snapshot['expected_batches'])
+
+
+def _narrative(incidents, enabled, endpoint, incomplete):
     summary = 'All monitored checks passed.' if not incidents else ' '.join(
         f"{item['title']} at {item['root_cause_node']}." for item in incidents)
+    warning = 'Revenue reporting remains incomplete until the missing source data is replayed.'
+    if incomplete:
+        summary += ' ' + warning
     result = {'mode': 'offline_deterministic', 'text': summary, 'degraded_reason': ''}
     if not enabled:
         return result
     started = time.monotonic()
     try:
         text = _local_summary(endpoint, summary)
+        # Keep verified completeness visible even if the model omits it.
+        if incomplete and warning not in text:
+            text = warning + ' ' + text
         return {'mode': 'ollama', 'text': text, 'degraded_reason': ''}
     except (TimeoutError, socket.timeout):
         reason = 'timed out after 1.5 seconds'
@@ -165,7 +178,7 @@ def evaluate_snapshot(snapshot, as_of=None, ollama_endpoint=DEFAULT_ENDPOINT):
     invalid = [row for row in staged if not row.get('schema_valid', 1)
                or row.get('unit_price_cents') is None]
     bad_quantities = [row for row in staged
-                      if type(row.get('quantity')) is not int or row['quantity'] <= 0]
+                      if type(row.get('quantity')) is not int or not 1 <= row['quantity'] <= 1000]
     ids = Counter(row['order_id'] for row in staged)
     duplicates = [row for row in staged if ids[row['order_id']] > 1]
     extra = sum(count - 1 for count in ids.values())
@@ -190,8 +203,8 @@ def evaluate_snapshot(snapshot, as_of=None, ollama_endpoint=DEFAULT_ENDPOINT):
 
     check('schema_drift', 'contract', RAW, len(invalid), '0 invalid rows', bool(invalid),
           'Validated orders require a unit price in cents and a valid schema.')
-    check('quantity_positive', 'contract', STAGE, len(bad_quantities), 'positive integer',
-          bool(bad_quantities), 'Count of missing, non-integer or non-positive order quantities.')
+    check('quantity_positive', 'contract', STAGE, len(bad_quantities), 'integer from 1 to 1000 inclusive',
+          bool(bad_quantities), 'Count of missing, non-integer or out-of-range order quantities.')
     check('duplicate_ids', 'uniqueness', STAGE, extra, '0 repeated IDs', bool(extra),
           'Each order ID must occur once across staging.')
     check('missing_batch', 'completeness', RAW, len(missing), '0 overdue incomplete batches',
@@ -253,7 +266,7 @@ def evaluate_snapshot(snapshot, as_of=None, ollama_endpoint=DEFAULT_ENDPOINT):
                 repairable=keys <= legacy, sample_rows=sources or invalid)
     if bad_quantities:
         finding('invalid_quantity', bad_quantities, {
-            'required_field': 'quantity', 'minimum': 1, 'required_type': 'integer',
+            'required_field': 'quantity', 'minimum': 1, 'maximum': 1000, 'required_type': 'integer',
             'guidance': 'Verify quantities against the source orders and replay corrected records.'})
     if extra:
         finding('duplicate_ids', duplicates, {'extra_rows': extra})
@@ -277,7 +290,8 @@ def evaluate_snapshot(snapshot, as_of=None, ollama_endpoint=DEFAULT_ENDPOINT):
     return {'healthy': not any(c['status'] == 'fail' for c in checks),
             'evaluated_at': now.isoformat(), 'checks': checks, 'lineage': _lineage(incidents),
             'detected_incidents': incidents,
-            'narrative': _narrative(incidents, meta.get('ollama_enabled') in (True, '1'), ollama_endpoint)}
+            'narrative': _narrative(incidents, meta.get('ollama_enabled') in (True, '1'),
+                                    ollama_endpoint, _reporting_incomplete(snapshot))}
 
 
 def _snapshot(conn):
@@ -376,5 +390,6 @@ def run_monitoring_pass(conn, as_of=None, ollama_endpoint=DEFAULT_ENDPOINT):
             conn.rollback()
         raise
     if enabled:
-        result['narrative'] = _narrative(result['detected_incidents'], True, ollama_endpoint)
+        result['narrative'] = _narrative(result['detected_incidents'], True, ollama_endpoint,
+                                         _reporting_incomplete(snapshot))
     return result

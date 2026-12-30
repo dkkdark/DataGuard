@@ -259,8 +259,49 @@ def _targets(conn, incident, template_id):
     return rows
 
 
-def _execute(conn, incident, template_id):
-    targets = _targets(conn, incident, template_id)
+def _valid_copy(row):
+    price = row['unit_price_cents']
+    quantity = row['quantity']
+    return (row['schema_valid'] == 1 and type(price) is int
+            and 0 <= price <= 500000 and type(quantity) is int and quantity > 0)
+
+
+def _repair_groups(conn, targets):
+    # Read every copy, including the earliest row omitted by the delete targets.
+    groups = {row['order_id']: [] for row in targets}
+    for order_id in groups:
+        groups[order_id] = _rows(conn, '''SELECT * FROM stg_orders_validated
+            WHERE order_id = ? ORDER BY stg_id''', (order_id,))
+    return groups
+
+
+def _survivor_failure(conn, template_id, groups, targets):
+    removed = {row['stg_id'] for row in targets}
+    current = _repair_groups(conn, targets)
+    for order_id, copies in groups.items():
+        expected = [row for row in copies if row['stg_id'] not in removed]
+        if current[order_id] != expected:
+            return 'The repair changed or removed an order copy outside its approved targets.'
+        if template_id != 'deduplicate_staging_orders':
+            continue
+        if len(expected) != 1 or expected[0] != copies[0]:
+            return 'Duplicate copies do not identify a unique earliest order to retain.'
+        survivor = expected[0]
+        if not _valid_copy(survivor):
+            return ('Deduplication would retain an invalid earliest order and could discard '
+                    'a valid replay. Resolve price or schema violations first, then recheck.')
+        fields = ('batch_id', 'customer_id', 'sku', 'quantity', 'unit_price_cents',
+                  'currency', 'status', 'created_at')
+        for row in copies[1:]:
+            if row['batch_id'] != survivor['batch_id']:
+                return 'Duplicate order copies span batches. Verify the source before removing rows.'
+            if _valid_copy(row) and any(row[key] != survivor[key] for key in fields):
+                return ('Valid duplicate copies disagree on order details. Verify the source '
+                        'before discarding a potentially correct replay.')
+    return ''
+
+
+def _execute(conn, targets, template_id):
     if not targets:
         return []
     now = _now()
@@ -411,7 +452,11 @@ def _worsened(before, after):
                 continue
             # A zero-tolerance count can decrease safely. Other changed
             # measurements need an explicit direction before approval.
-            if _nonnegative_number(key[3]) != 0 or not _unchanged_or_improved(old, new):
+            duplicate_count = key == ('duplicate_ids', 'stg_orders_validated',
+                                      'uniqueness', '0 repeated IDs')
+            if not duplicate_count and _nonnegative_number(key[3]) != 0:
+                return True
+            if not _unchanged_or_improved(old, new):
                 return True
     return False
 
@@ -472,9 +517,15 @@ def _verdict(incident, template_id, targets, before, after):
 def _candidate(conn, incident, template_id, validator):
     before = _snapshot(conn)
     baseline = validator(conn)
-    targets = _execute(conn, incident, template_id)
+    rows = _targets(conn, incident, template_id)
+    groups = {}
+    if template_id in ('deduplicate_staging_orders', 'quarantine_revenue_outliers'):
+        groups = _repair_groups(conn, rows)
+    targets = _execute(conn, rows, template_id)
     result = validator(conn)
-    reason = _verdict(incident, template_id, targets, baseline, result)
+    reason = _survivor_failure(conn, template_id, groups, targets) if groups else ''
+    if not reason:
+        reason = _verdict(incident, template_id, targets, baseline, result)
     after = _snapshot(conn)
     return {'incident_id': incident['incident_id'], 'template_id': template_id,
             'revision': _revision(conn), 'sql': _sql(template_id),
