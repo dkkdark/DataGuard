@@ -29,25 +29,40 @@ The first launch initializes `data/dataguard.db` by default, with 150 orders acr
 ## Try a complete recovery
 
 1. **Establish the baseline.** On Overview, record gross verified GMV and the revision. Hover or focus a revenue history point to inspect its run, row count and revenue. Select a lineage node to examine sample data.
-2. **Break the pipeline.** Choose **Schema drift** and press **Break Pipeline**. On a fresh seed, eight orders receive a legacy USD price field. Their staged cents become null and verified GMV falls.
-3. **Investigate.** Follow the incident from raw ingestion through validated orders to daily revenue, customer lifetime value and the finance KPI. Compare the failed check, source samples and k-NN prediction.
+2. **Break the pipeline.** Choose **Schema drift** and press **Break Pipeline**. On a fresh seed, eight orders receive a legacy USD price field. Their staged cents become null and the verified order count falls from 150 to 142.
+3. **Investigate.** Follow the incident from raw ingestion through validated orders to daily revenue, customer lifetime value and the finance KPI. Expand **Recorded evidence and source rows** to compare the legacy values with the failed contract. Review the k-NN prediction and its limitations.
 4. **Test a wrong repair.** Select the deduplication template and run **Sandbox Dry-Run**. Verify that approval stays disabled and False Repairs Blocked increases. The staged rows, GMV and data revision should remain unchanged.
 5. **Validate the correction.** Select **Normalize legacy USD prices**. Inspect the SQL and run the sandbox again. Compare the before and after GMV, target rows and post-checks. The staged row count should stay at 150 and projected GMV should recover to the baseline.
 6. **Approve explicitly.** Press **Approve & Apply Fix**. Confirm that the revision advances, monitoring passes and the incident is resolved. Repeated approval must be refused.
 7. **Revisit the evidence.** Reload the page, open the resolved incident and compare the stored receipt with the activity log. Inject schema drift again to repeat the workflow.
 
-Changing a template, selecting an incident or mutating pipeline state can clear approval. Run a fresh sandbox validation whenever the interface requests it. A conflict means the server could not authorize that receipt against current state.
+Changing a template, selecting an incident or mutating pipeline state clears approval. Run a fresh sandbox validation whenever the interface requests it. A conflict means the server could not authorize that receipt against current state.
 
 ### Other failure scenarios
 
 | Fault | Fresh-seed effect | Recovery and residual risk |
 | --- | --- | --- |
-| Duplicate IDs | Five staged rows are replayed, inflating counts and revenue | Keep the earliest staged copy and archive later copies. Review whether the earliest copy is authoritative for real data. |
+| Duplicate IDs | Five staged rows are replayed, inflating counts and revenue | Keep the earliest eligible copy and archive later copies after checking for conflicting order details. |
 | Missing batch | An overdue delivery expects 50 rows and receives zero | Quarantine the missing expectation. The affected reporting day remains **incomplete** until genuine source data is reconciled. |
 | Unusual revenue | A staged price becomes 9,999,900 cents | Archive and remove the out-of-range staged order. Reconcile the original order upstream. |
 | Freshness | Select **+3 hours** to breach the 120-minute ingestion limit | Restore **Now** and recheck. An actual overdue feed requires a new delivery. No SQL repair is offered. |
 
-A successful check following missing-batch quarantine does not establish complete revenue. Check the reporting completeness flag separately. DataGuard refuses to synthesize missing source rows. The demo has no automated upstream replay connector.
+### Recover overlapping duplicate and price faults
+
+Use a freshly seeded workspace for this sequence. Record the initial GMV so you can reconcile the final result.
+
+1. Inject **Duplicate IDs**, then **Unusual revenue** without repairing the duplicates. The first injection creates five extra rows. The second corrupts an earlier copy of an order that still has a correctly priced replay.
+2. Open **Duplicate order IDs** and run the **Keep the earliest staged order** sandbox. Expect a blocked verdict explaining that retaining the invalid earliest copy could discard a valid replay. Approval stays disabled. The live orders, reporting tables and revision remain unchanged.
+3. Open **Unusual order revenue**. Validate **Quarantine out-of-range prices**, review the affected row and approve the valid receipt. Inspect the archived price in **Data quality**. The correctly priced replay survives and the remaining duplicate incident stays open.
+4. Return to **Duplicate order IDs** and run a new sandbox on the updated revision. Review the remaining four duplicate removals, then approve. Compare the 150 surviving orders and GMV with the original baseline. The seeded sequence should produce five archived rows, one blocked candidate and two approved recoveries.
+
+The survivor check examines every staged copy of a targeted order. It refuses to retain an invalid earliest copy, discard conflicting valid order details or deduplicate across batches. When copies disagree, verify the upstream order before attempting another repair. A successful scoped repair can leave a separate existing incident open.
+
+### Interpret incomplete reporting
+
+The missing-batch repair changes the expectation to `quarantined_missing_source`. It leaves raw and staged orders untouched. The daily revenue mart marks the date of `expected_by` incomplete, retaining any existing revenue for that day. If the date has no verified orders, the mart creates an incomplete day with zero orders and zero GMV.
+
+After quarantine, all monitored checks can pass while `exec_finance_kpi.health_flag` remains `incomplete`. The global status, overview KPI, sandbox result and monitoring narrative communicate that distinction. Rechecking or reloading does not restore missing revenue. DataGuard refuses to synthesize source rows and has no automated upstream replay connector.
 
 **Reset pipeline** replaces current source and staged orders, expected batches, quarantine data, check history and runtime settings with the seed configuration. Existing incidents and audit events are retained. Open incidents are closed without counting them as approved recoveries. Use a separate database if you need to preserve imported orders.
 
@@ -64,9 +79,11 @@ This order adds $39.98 to USD GMV. Use a new order ID for subsequent imports. Tr
 
 - All eight named fields are required. Order IDs must be unique within the file and absent from existing raw and staged orders.
 - Quantity must be an integer from 1 to 1,000. Unit price must be an integer from 1 to 500,000 cents. Timestamps require an ISO 8601 timezone.
-- USD, EUR and GBP are accepted. Server reporting uses schema-valid USD orders with known prices. There is no foreign-exchange conversion. Gross GMV does not account for refunds or payment settlement.
-- Formula-like values are rejected. A rejected import rolls back the entire batch and records the rejection.
+- USD, EUR and GBP are accepted. Financial reporting includes eligible USD rows only. There is no foreign-exchange conversion.
+- Formula-like values and column names are rejected. A rejected import rolls back the entire batch and records the rejection.
 - The CSV limit is 512 KiB and 2,000 orders. The HTTP JSON body limit is 1 MiB. The server bounds the number and size of error messages.
+
+To verify recovery after importing, record the new GMV and inject **Schema drift**. The injector selects up to eight eligible USD orders from one batch, preferring a batch with enough eligible rows. Each selected order must have one matching raw row and a unique staged ID for that order. This keeps the repair scope unambiguous even after a small import. Normalize the prices and compare the final GMV with the post-import baseline. With the example above and a fresh seed, expect 151 verified orders and the original GMV plus $39.98.
 
 Use synthetic or non-sensitive data. Imported orders and incident evidence persist locally in plaintext SQLite storage.
 
@@ -77,24 +94,46 @@ Use synthetic or non-sensitive data. Imported orders and incident evidence persi
 | `dataguard/storage.py` | WAL-mode SQLite schema, seed generation, ingestion, fault injection, revisions and snapshots |
 | `dataguard/monitoring.py` | Contract and statistical checks, lineage traversal, incident persistence and optional local narrative |
 | `dataguard/ml_benchmark.py` | Offline nearest-neighbor inference and reproducible held-out evaluation |
-| `dataguard/remediation.py` | Fixed SQL templates, target selection, sandbox receipts and transactional approval |
+| `dataguard/remediation.py` | Fixed SQL templates, target selection, shared reporting SQL, sandbox receipts and transactional approval |
 | `dataguard/server.py` | Local HTTP API, request validation, operation serialization and reporting refresh |
 | `dataguard/static/` | Zero-build HTML, CSS and JavaScript console |
 | `dataguard/comparison.py` | Documentation-based workflow comparison and acceptance criteria |
 
 The lineage graph connects `raw_orders_ingest` to `stg_orders_validated`, then branches into `mart_daily_revenue` and `mart_customer_ltv` before converging on `exec_finance_kpi`.
 
-Monitoring evaluates schema validity, positive quantities, unique IDs, expected deliveries, price bounds and freshness. It also compares average order value with healthy historical runs using a population z-score and a scaled median absolute deviation score. Absolute scores above 3 and 3.5 respectively trigger their statistical checks. At least three comparable historical runs are required. The seeded history is a fixed reference series.
+### Verified USD reporting
+
+Storage rebuilds, HTTP reporting refreshes, sandbox simulations and approved repairs use the same reporting SQL. Daily revenue, customer lifetime value and the finance KPI draw from staged rows satisfying all three conditions.
+
+```sql
+schema_valid = 1
+AND unit_price_cents IS NOT NULL
+AND currency = 'USD'
+```
+
+Gross verified GMV sums `quantity * unit_price_cents` in integer cents. Total orders counts qualifying rows, active customers counts distinct customer IDs and average order value averages the qualifying row amounts. Daily and customer totals should each reconcile to the finance KPI. EUR and GBP orders remain available for inspection without contributing to USD totals.
+
+**Verified** describes this reporting population. Duplicate rows and non-null price outliers can still inflate GMV until repaired. The reporting filter does not independently enforce quantity bounds, uniqueness, price bounds or payment status. Review the monitoring checks alongside financial totals. Gross GMV excludes no rows based on refunds or settlement status.
+
+### Monitoring contracts
+
+Monitoring evaluates schema validity, integer quantities from **1 through 1,000 inclusive**, unique order IDs, expected deliveries, price bounds and freshness. A missing, non-integer or out-of-range quantity raises a critical `invalid_quantity` incident. Verify the source and replay corrected records. No SQL template guesses a replacement quantity.
+
+The staged price check accepts 0 through 500,000 cents inclusive. CSV ingestion requires a positive price. Freshness fails when the latest ingestion is more than 120 minutes old or no ingestion exists. Monitoring evaluates open deliveries once their expected time arrives and flags deliveries below the expected minimum.
+
+Average order value is compared with healthy historical runs using a population z-score and a scaled median absolute deviation score. Absolute scores above 3 and 3.5 respectively trigger their statistical checks. At least three comparable historical runs are required. The seeded history is a fixed reference series. Statistical drift alone cannot authorize a repair.
 
 ### From proposal to commit
 
 1. Monitoring derives repair scope from the full affected order population. A displayed sample is insufficient to authorize a write. Ambiguous batches or missing source evidence can prevent remediation.
 2. The server accepts only allowlisted template IDs and validates request fields. Client or model SQL is never executed. SQL parameters bind the evidence-derived targets.
-3. SQLite `Connection.backup()` copies the live connection to a separate `:memory:` database. The sandbox executes the template and rebuilds reporting marts. Baseline and candidate checks use the same evaluation instant.
-4. Validation requires the target failure to clear without introducing new violations or unverifiable regressions. The application persists a receipt containing SQL, revision, targets, table counts, KPI snapshots, checks and verdict. Dry runs can update audit records and counters while leaving live order data unchanged.
+3. SQLite `Connection.backup()` copies the live connection to a separate `:memory:` database. The sandbox executes the template and rebuilds reporting marts. Baseline and candidate checks use the same evaluation instant through the HTTP workflow.
+4. Validation requires the target failure to clear without introducing new violations or unverifiable regressions. Removal templates check surviving copies against their original values. The application persists a receipt containing SQL, revision, targets, table counts, KPI snapshots, checks and verdict. Dry runs can update audit records and counters while leaving live order data unchanged.
 5. Explicit approval starts `BEGIN IMMEDIATE`. The server verifies the incident, revision, template, SQL and successful receipt, executes the candidate again and compares targets, counts and financial results. A mismatch rolls back the repair. A successful transaction advances the revision and records recovery.
 
-HTTP 409 responses distinguish stale revisions, duplicate approvals, unvalidated repairs and changed post-check results. Review the refreshed incident before retrying. Rejected requests and blocked candidates are observable in counters. A blocked candidate is an attempted repair rejected by validation, not a measured production error rate.
+HTTP 409 responses distinguish stale revisions, duplicate approvals, unvalidated repairs and changed post-check results. Review the refreshed incident before retrying. Rejected requests and blocked candidates are observable in counters. False Repairs Blocked counts rejected candidates and failed approval revalidations. It does not estimate a production error rate.
+
+To reproduce a stale approval, open the same workspace in two browser tabs. Validate a schema repair in the first tab. Change simulated time to **+1 hour** in the second tab, then attempt approval in the first. Expect `409 STALE_REVISION`. The rejected attempt should leave orders unchanged and approval disabled even after reload. Review the updated revision, run the sandbox again and approve the new receipt.
 
 ### Local boundary
 
@@ -151,7 +190,7 @@ for fault in ('schema_drift', 'duplicate_ids', 'missing_batch', 'unusual_revenue
 PY
 ```
 
-**Verified checks govern repair eligibility.** In a seeded duplicate replay, five extra rows among 155 staged rows produced a `healthy` model prediction despite a critical uniqueness failure. The failed contract remains actionable. This weak signal illustrates why a synthetic aggregate score cannot guarantee correct diagnosis on operational data.
+**Verified checks govern repair eligibility.** In a seeded duplicate replay, five extra rows among 155 staged rows produced a `healthy` model prediction despite a critical uniqueness failure. The incident walkthrough highlights the disagreement and keeps the failed contract actionable. This weak signal illustrates why a synthetic aggregate score cannot guarantee correct diagnosis on operational data.
 
 Confidence measures the winning share of neighbor votes. It is not a calibrated probability. Training uses generated, predominantly single-fault examples. Mixed failures, unfamiliar distributions and quantity violations can be misclassified. The benchmark does not establish production accuracy, causal attribution or the safety of a proposed SQL change.
 
@@ -167,9 +206,31 @@ npm test
 npm run e2e
 ```
 
-The npm unit-test script uses `node --test tests/*.test.mjs` for Node 24 compatibility. If Chrome is installed in a nonstandard location, set `CHROME_PATH` to its executable before invoking the browser suite. Leave local Ollama unavailable during this test so the degraded-service assertion is reproducible.
+The npm test script uses `node --test tests/*.test.mjs` for Node 24 compatibility. It includes the live release regressions, so Chrome and Python must be available for `npm test` as well as `npm run e2e`. If Chrome is installed in a nonstandard location, set `CHROME_PATH` to its executable before invoking either suite. Leave local Ollama unavailable during the end-to-end test so the degraded-service assertion is reproducible.
 
-The browser suite starts `python3 -m dataguard` on an ephemeral loopback port using a temporary database. It exercises chart hover, lineage inspection, schema drift, diagnosis, a blocked candidate, a valid sandbox receipt, explicit approval, duplicate refusal, reload persistence, invalid and valid CSV imports, simulated freshness, narrative fallback, benchmark results and comparison navigation.
+### Live release regressions
+
+Run the five focused journeys independently with
+
+```sh
+node --test tests/live_release_regressions.test.mjs
+```
+
+Each journey launches installed Chrome against a real Python HTTP server on an ephemeral loopback port with its own temporary SQLite database. The tests compare browser actions and API responses with persisted order data, revisions, metrics and financial aggregates.
+
+| Journey | Acceptance criteria |
+| --- | --- |
+| Mobile recovery at 390 × 844 | Inject drift using touch controls, expand source evidence, inspect the chart and finance node with the keyboard, review SQL and the 142-to-150 order diff, approve and reload. Reconcile GMV and saved evidence without viewport overflow. |
+| Stale approval at 1440 × 900 | A second HTTP client advances the revision after validation. The first client receives a real 409, cannot reuse the cached receipt after reload and recovers only after fresh validation. |
+| Model disagreement and overlapping faults | Compare the visible critical duplicate finding with the API's `healthy` prediction and confidence. Check technical evidence contrast, block unsafe deduplication, quarantine the corrupt price first and preserve the valid replay through final recovery. |
+| Missing delivery | Quarantine the zero-row expectation, recheck and reload. Confirm that checks pass while the affected day, finance flag, narrative and visible status remain incomplete. Verify unchanged orders and GMV. |
+| Post-import schema recovery | Import one USD order, reconcile the $39.98 increase, inject drift within one batch and approve recovery. Verify all 151 orders, the receipt and post-import GMV after reload. |
+
+The regression suite also checks for unexpected browser exceptions, HTTP errors, request failures and viewport overflow. It reconciles the finance KPI against eligible staged rows and checks daily revenue and customer LTV totals independently. The expected stale-approval diagnostic is handled explicitly.
+
+### End-to-end evidence
+
+`npm run e2e` runs `e2e/browser_e2e.test.mjs` separately. It starts `python3 -m dataguard` on an ephemeral loopback port using a temporary database. It exercises chart hover, lineage inspection, schema drift, diagnosis, a blocked candidate, a valid sandbox receipt, explicit approval, duplicate refusal, reload persistence, invalid and valid CSV imports, simulated freshness, narrative fallback, benchmark results and comparison navigation.
 
 It checks browser exceptions, unexpected console errors, request failures and mobile viewport overflow. Chrome's expected network diagnostic for the deliberately rejected CSV is accounted for separately. The test validates PNG dimensions and size at device scale factor 1 and writes the following release evidence.
 
@@ -178,7 +239,7 @@ It checks browser exceptions, unexpected console errors, request failures and mo
 | [Desktop PNG](evidence/desktop.png) | 1440 × 900, validated repair before approval |
 | [Mobile PNG](evidence/mobile.png) | 390 × 844, recovered overview after CSV ingestion |
 
-The screenshots are generated by the live browser suite and intentionally remain eligible for version control. Review the images visually in addition to checking test output.
+The release controller generates these screenshots during the final browser audit. They remain eligible for version control. Review the images visually in addition to checking test output. The journeys above describe executable acceptance criteria. Use the current test logs to determine whether a particular build passes.
 
 ## Docker
 
@@ -237,5 +298,7 @@ Competitor plan availability, permissions, verification coverage and replay auto
 ## Operational limitations
 
 DataGuard targets a single user on one machine. SQLite operations are serialized by the server, snapshots are read into memory and monitoring runs on demand or after mutations. There is no background scheduler, distributed locking, automatic failover, retention service or production warehouse connector. Historical reference runs are synthetic. Audit records are local and are not tamper-proof.
+
+**Partial deliveries remain a reporting limitation.** The public demo creates complete batches or a simulated zero-row delivery. Monitoring can detect an overdue batch with a positive delivery count below its minimum, but the shared reporting SQL currently marks only open zero-row expectations and quarantined missing sources incomplete. A partially delivered batch introduced outside the public workflow can therefore have a failed completeness check alongside a finance flag that appears healthy. Automated missing-source quarantine is restricted to zero deliveries. Reconcile partial deliveries upstream and review the underlying counts before relying on financial completeness.
 
 Keep separate databases for experiments that need independent evidence. Back up important work using a consistent SQLite backup or after shutting down the application. Do not copy only the main database file while WAL writes are active.
