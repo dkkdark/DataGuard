@@ -32,10 +32,10 @@ function disclosure(title, content, key = title) {
   return `<details style="min-width:0;max-width:100%;margin-block:8px"><summary data-disclosure="${e(key)}" style="cursor:pointer;color:#0F766E;font-weight:600">${e(title)}</summary>${content}</details>`;
 }
 function technical(value) {
-  return `<pre style="max-width:100%;overflow-x:auto;max-height:24rem;padding:12px;background:#F8FAFC;white-space:pre">${e(JSON.stringify(value, null, 2))}</pre>`;
+  return `<pre class="technical-evidence" tabindex="0" style="max-width:100%;overflow-x:auto;max-height:24rem;white-space:pre">${e(JSON.stringify(value, null, 2))}</pre>`;
 }
 function sqlPreview(sql) {
-  return disclosure('Inspect SQL', `<pre id="sql-preview" style="max-width:100%;overflow:auto;max-height:24rem;padding:12px;white-space:pre"><code>${e(sql)}</code></pre>`);
+  return disclosure('Inspect SQL', `<pre id="sql-preview" tabindex="0" aria-label="SQL preview" style="max-width:100%;overflow:auto;max-height:24rem;padding:12px;white-space:pre"><code>${e(sql)}</code></pre>`);
 }
 const stageNames = { raw_orders_ingest: 'Raw orders', stg_orders_validated: 'Validated orders', mart_daily_revenue: 'Daily revenue', mart_customer_ltv: 'Customer LTV', exec_finance_kpi: 'Finance KPI' };
 const stageName = id => Object.hasOwn(stageNames, id) ? stageNames[id] : label(id);
@@ -64,13 +64,20 @@ function details(value) {
   if (typeof value === 'object') return `<dl>${entries(value).map(([key, item]) => `<dt>${e(label(key))}</dt><dd>${details(item)}</dd>`).join('')}</dl>`;
   return e(value);
 }
+export function incompleteReporting(state = {}) {
+  return String(state.exec_finance_kpi?.health_flag ?? '').toLowerCase() === 'incomplete'
+    || list(state.mart_daily_revenue).some(day => day.completeness_status === 'incomplete');
+}
+function metricCard(name, value) {
+  return `<article class="kpi-card"><span class="kpi-label">${e(name)}</span><strong class="kpi-value" style="${numeric}">${e(value)}</strong></article>`;
+}
 export function renderKpiStrip(state = {}) {
   const kpi = state.exec_finance_kpi ?? {};
   const active = list(state.incidents).filter(item => item.status !== 'resolved').length;
   const metrics = state.metrics ?? {};
-  const health = active ? 'Attention' : state.healthy === false ? 'Degraded' : kpi.health_flag ?? 'Unknown';
+  const health = incompleteReporting(state) ? 'Incomplete' : active ? 'Attention' : state.healthy === false ? 'Degraded' : kpi.health_flag ?? 'Unknown';
   const values = [['Pipeline Health', health], ['Gross Verified GMV', formatCurrencyCents(kpi.total_gmv_cents)], ['Active Incidents', count(active)], ['False Repairs Blocked', count(metrics.false_repairs_blocked)], ['Verified Recoveries', count(metrics.incidents_resolved)]];
-  return values.map(([name, value]) => `<article class="kpi-card"><span class="kpi-label">${e(name)}</span><strong class="kpi-value" style="${numeric}">${e(value)}</strong></article>`).join('');
+  return values.map(([name, value]) => metricCard(name, value)).join('');
 }
 function median(values) {
   const sorted = [...values].sort((a, b) => a - b);
@@ -101,7 +108,7 @@ export function renderTimeSeriesChart(historicalRuns = []) {
     const description = `${run.run_id} · ${run.run_ts} · ${run.row_count} rows · ${formatCurrencyCents(value)}`;
     return `<circle class="chart-point" tabindex="0" role="img" aria-label="${e(description)}" data-run-id="${e(run.run_id)}" data-time="${e(run.run_ts)}" data-rows="${e(run.row_count)}" data-revenue="${e(value)}" cx="${x(index)}" cy="${y(value)}" r="5" fill="${Math.abs(value - center) > radius ? '#B45309' : '#0F766E'}" stroke="white" stroke-width="2"><title>${e(description)}</title></circle>`;
   }).join('');
-  return `<svg class="timeseries-chart" viewBox="0 0 680 246" width="100%" role="group" aria-label="Historical gross revenue by run" style="${numeric};font-size:12px;fill:#475569"><text x="78" y="16">Revenue (USD)</text>${grid}<rect class="baseline-band" x="78" y="${y(center + radius)}" width="572" height="${Math.max(1, y(center - radius) - y(center + radius))}" fill="#0D9488" opacity="0.16"/><line x1="78" x2="650" y1="${y(center)}" y2="${y(center)}" stroke="#0F766E" stroke-dasharray="4 4"/><polyline points="${values.map((value, index) => `${x(index)},${y(value)}`).join(' ')}" stroke="#0F766E" stroke-width="2.5" fill="none" stroke-linejoin="round"/>${points}${ticks}<text x="364" y="238" text-anchor="middle">Run date</text></svg><small>Median ${e(formatCurrencyCents(center))} · Band ±3 scaled MAD · ${runs.length} runs</small>`;
+  return `<svg class="timeseries-chart" viewBox="-48 -8 744 264" width="100%" role="group" aria-label="Historical gross revenue by run" style="${numeric};font-size:12px;fill:#475569"><text x="78" y="16">Revenue (USD)</text>${grid}<rect class="baseline-band" x="78" y="${y(center + radius)}" width="572" height="${Math.max(1, y(center - radius) - y(center + radius))}" fill="#0D9488" opacity="0.16"/><line x1="78" x2="650" y1="${y(center)}" y2="${y(center)}" stroke="#0F766E" stroke-dasharray="4 4"/><polyline points="${values.map((value, index) => `${x(index)},${y(value)}`).join(' ')}" stroke="#0F766E" stroke-width="2.5" fill="none" stroke-linejoin="round"/>${points}${ticks}<text x="364" y="238" text-anchor="middle">Run date</text></svg><small>Median ${e(formatCurrencyCents(center))} · Band ±3 scaled MAD · ${runs.length} runs</small>`;
 }
 const positions = { raw_orders_ingest: [92, 110], stg_orders_validated: [280, 110], mart_daily_revenue: [468, 54], mart_customer_ltv: [468, 166], exec_finance_kpi: [656, 110] };
 function nodeStatus(node) {
@@ -124,7 +131,7 @@ export function renderLineageGraph(graph = {}) {
     const status = nodeStatus(node);
     const [ink, fill] = { healthy: ['#0F766E', '#F0FDFA'], impacted: ['#92400E', '#FEF3C7'], 'root-cause': ['#B91C1C', '#FEE2E2'] }[status];
     const name = node.label && node.label !== node.id ? node.label : stageName(node.id);
-    return `<g class="lineage-node ${status}" data-node-id="${e(node.id)}" role="button" tabindex="0" aria-label="${e(name)}, ${status}" transform="translate(${x} ${y})" style="cursor:pointer"><rect x="-76" y="-32" width="152" height="64" rx="8" fill="${fill}" stroke="${ink}"/><text text-anchor="middle" y="-4" font-size="15" font-weight="600" fill="#0F172A" ${name.length > 16 ? 'textLength="138" lengthAdjust="spacingAndGlyphs"' : ''}>${e(name)}</text><text text-anchor="middle" y="18" font-size="14" fill="${ink}">${status}</text></g>`;
+    return `<g class="lineage-node ${status}" data-node-id="${e(node.id)}" role="button" tabindex="0" aria-label="${e(name)}, ${status}" transform="translate(${x} ${y})" style="cursor:pointer"><rect x="-76" y="-32" width="152" height="64" rx="8" fill="${fill}" stroke="${ink}"/><text text-anchor="middle" y="-4" font-size="15" font-weight="600" fill="#0F172A" ${name.length >= 14 ? 'textLength="138" lengthAdjust="spacingAndGlyphs"' : ''}>${e(name)}</text><text text-anchor="middle" y="18" font-size="14" fill="${ink}">${status}</text></g>`;
   }).join('');
   return `<div class="lineage-scroll" style="width:100%;max-width:100%;min-width:0;overflow-x:auto"><svg viewBox="0 0 748 220" preserveAspectRatio="xMidYMid meet" width="100%" style="display:block;width:100%;height:auto;min-width:min(100%,520px);max-width:100%;aspect-ratio:748/220" role="group" aria-label="Pipeline dependencies"><defs><marker id="lineage-arrow" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0 0 L6 3 L0 6 Z" fill="#64748B"/></marker></defs>${links}${targets}</svg></div>`;
 }
@@ -185,7 +192,7 @@ export function renderDryRunDiff(receipt, approvalRestriction = '') {
   const changed = [...rows, ...kpis].filter(row => !row[3].includes('class="unchanged"') && (row[3] !== '—' || row[1].replace('diff-before', '') !== row[2].replace('diff-after', '')));
   const unchanged = [...rows, ...kpis].filter(row => !changed.includes(row));
   const headings = ['Table / KPI', 'Before', 'After', 'Change'];
-  return `<section class="sandbox-result" style="min-width:0;margin-top:12px"><strong>Sandbox · Revision ${e(receipt.revision)}</strong><p class="sandbox-verdict ${tone}" role="${valid ? 'status' : 'alert'}" style="display:block;margin:8px 0 12px;padding:10px 12px;border:1px solid ${border};border-radius:6px;background:${background};color:${ink};font-weight:600;line-height:1.5;overflow-wrap:anywhere">${e(verdict)}</p>${table(headings, changed, 'No row count or KPI changes reported.', 'diff-table')}${unchanged.length ? disclosure(`Unchanged values (${unchanged.length})`, table(headings, unchanged, '', 'diff-table'), 'unchanged-values') : ''}${disclosure(`Post-checks${results.length ? ` · ${passed}/${results.length} passed` : ''}`, renderQualityChecks(results), 'post-checks')}${sqlPreview(receipt.sql ?? 'No SQL was recorded.')}</section>`;
+  return `<section class="sandbox-result"><strong>Sandbox · Revision ${e(receipt.revision)}</strong><p class="sandbox-verdict ${tone}" role="${valid ? 'status' : 'alert'}" style="display:block;margin:8px 0 12px;padding:10px 12px;border:1px solid ${border};border-radius:6px;background:${background};color:${ink};font-weight:600;line-height:1.5;overflow-wrap:anywhere">${e(verdict)}</p>${incompleteReporting(receipt.after) ? '<p class="reporting-note warning">Finance reporting remains incomplete. Source replay is required to restore missing orders.</p>' : ''}${table(headings, changed, 'No row count or KPI changes reported.', 'diff-table')}${unchanged.length ? disclosure(`Unchanged values (${unchanged.length})`, table(headings, unchanged, '', 'diff-table'), 'unchanged-values') : ''}${disclosure(`Post-checks${results.length ? ` · ${passed}/${results.length} passed` : ''}`, renderQualityChecks(results), 'post-checks')}${sqlPreview(receipt.sql ?? 'No SQL was recorded.')}</section>`;
 }
 export function templateOptions(templates) {
   if (Array.isArray(templates)) return templates.map(item => typeof item === 'string' ? { id: item } : { ...item, id: item.template_id ?? item.id });
@@ -225,21 +232,36 @@ export function renderIncidentWalkthrough(incident, templates = [], revision, se
   const samples = list(rows).filter(row => row && typeof row === 'object');
   const step = (heading, content) => `<section class="step walkthrough-step" style="min-width:0;padding:12px 0;border-top:1px solid #CBD5E1"><h3 style="margin:0 0 6px">${e(heading)}</h3>${content}</section>`;
   const diagnosisSummary = prediction ? `k-NN · ${e(label(prediction))}${finite(confidence) ? ` · ${e(percent(confidence))} confidence` : ''}` : 'No model prediction recorded.';
-  const findings = `<div>${e(scope)}${scope ? ' · ' : ''}${diagnosisSummary}</div>${disclosure('Model evidence and limitations', `<p>Nearest neighbors measure similarity to generated examples. They cannot establish causality or authorize a repair.</p>${contributions(diagnosis)}${technical(diagnosis)}`)}`;
+  const disagreement = prediction && incident.fault_type && prediction !== incident.fault_type;
+  const warning = disagreement ? `<p class="model-warning warning"><strong>Model disagreement.</strong> The prediction differs from the ${e(label(incident.fault_type))} finding. Verified checks determine repair eligibility.</p>` : '';
+  const findings = `<div>${e(scope)}${scope ? ' · ' : ''}${diagnosisSummary}</div>${warning}${disclosure('Model evidence and limitations', `<p>Nearest neighbors measure similarity to generated examples. They cannot establish causality or authorize a repair.</p>${contributions(diagnosis)}${technical(diagnosis)}`)}`;
   const source = `<strong title="${e(incident.root_cause_node)}">${e(stageName(incident.root_cause_node))}</strong>${impacted.length ? ` → ${impacted.map(id => `<span title="${e(id)}">${e(stageName(id))}</span>`).join(' · ')}` : ''}${evidence.batch_id ? `<br><small>Batch ${identifier(evidence.batch_id)}</small>` : ''}${disclosure('Recorded evidence and source rows', `${samples.length ? records(samples) : empty('No sample rows recorded.')}${technical(evidence)}`)}`;
   const selector = `<div style="display:flex;align-items:end;gap:10px;flex-wrap:wrap"><label for="template-select" style="min-width:0;flex:1 1 220px">Repair template<select id="template-select" style="display:block;width:100%;max-width:100%;margin-top:4px" ${resolved || !incident.recommended_template_id ? 'disabled' : ''}>${!available ? `<option value="">${e(resolved && matching ? label(matching.template_id) : 'No recommended template')}</option>` : ''}${options.map(item => `<option value="${e(item.id)}" ${item.id === selected ? 'selected' : ''}>${e(item.label || item.name || item.title || label(item.id))}</option>`).join('')}</select></label><button type="button" id="btn-dry-run" ${resolved || !available ? 'disabled' : ''}>Sandbox Dry-Run</button></div>`;
   const preview = matching ? '' : sqlPreview(resolved ? 'No historical SQL was recorded.' : choice?.sql ?? choice?.sql_preview ?? (available ? 'SQL will be returned by sandbox validation.' : 'No SQL available.'));
   const diff = matching ? renderDryRunDiff(matching, restriction) : resolved ? empty('No sandbox receipt was recorded for this incident.') : available ? renderDryRunDiff(null) : '';
   const history = resolved ? `<p>${incident.resolved_revision != null ? `Resolved at revision <strong>${e(incident.resolved_revision)}</strong>` : 'Resolved'} · ${timestamp(incident.updated_at)}</p>${incident.resolution_summary ? `<p>${e(incident.resolution_summary)}</p>` : ''}` : '';
   const approval = `${history}<p id="approval-reason" style="margin:6px 0 10px">${e(reason || `Validated against revision ${revision}. Approval applies this exact template.`)}</p><button type="button" id="btn-approve-apply" aria-describedby="approval-reason" ${reason ? 'disabled' : ''}>Approve &amp; Apply Fix</button>`;
-  return `<div class="panel-body" data-walkthrough-id="${e(incident.incident_id)}" style="min-width:0;max-width:100%;overflow-wrap:anywhere;${numeric}"><header style="margin-bottom:12px"><h2 style="margin:0 0 6px">${e(incidentTitle(incident))}</h2>${badge(incident.status)} ${identifier(incident.incident_id)} · ${timestamp(incident.created_at)}</header>${step('1. Findings', findings)}${step('2. Source and downstream impact', source)}${step('3. Inspect and validate SQL', `${selector}${preview}<div id="dry-run-diff">${diff}</div>`)}${step(resolved ? '4. Recovery history' : '4. Approve recovery', approval)}</div>`;
+  return `<div class="panel-body" data-walkthrough-id="${e(incident.incident_id)}" style="min-width:0;max-width:100%;overflow-wrap:anywhere;${numeric}"><header style="margin-bottom:12px"><h2 style="margin:0 0 6px">${e(incidentTitle(incident))}</h2>${badge(incident.status)} ${incident.severity ? badge(incident.severity) : ''} ${identifier(incident.incident_id)} · ${timestamp(incident.created_at)}</header>${step('1. Findings', findings)}${step('2. Source and downstream impact', source)}${step('3. Inspect and validate SQL', `${selector}${preview}<div id="dry-run-diff">${diff}</div>`)}${step(resolved ? '4. Recovery history' : '4. Approve recovery', approval)}</div>`;
 }
 export function renderBenchmark(result = {}) {
   const classes = Array.isArray(result.per_class) ? result.per_class.map(row => [row.label ?? row.class ?? row.fault_type, row]) : entries(result.per_class);
   const matrix = result.confusion_matrix ?? {};
   const labels = result.labels ?? result.class_names ?? (Array.isArray(matrix) ? classes.map(([name]) => name) : [...new Set([...Object.keys(matrix), ...Object.values(matrix).flatMap(row => Object.keys(row))])]);
   const matrixRows = entries(matrix).map(([key, row], index) => [e(Array.isArray(matrix) ? labels[index] : key), ...labels.map((name, column) => e(display(Array.isArray(row) ? row[column] : row[name] ?? 0)))]);
-  return `<section data-benchmark-part="summary" style="${numeric}"><h3>Held-out performance</h3><p>Macro F1 <strong>${percent(result.macro_f1)}</strong> · False alarm rate <strong>${percent(result.false_alarm_rate)}</strong> · False repair suggestion rate <strong>${percent(result.false_repair_suggestion_rate)}</strong></p>${result.seed != null ? `<small>Seed ${e(result.seed)}</small>` : ''}${Array.isArray(result.test_ids) ? `<small> · ${result.test_ids.length} held-out examples</small>` : ''}</section><section data-benchmark-part="table">${table(['Class', 'Precision', 'Recall', 'F1', 'Support'], classes.map(([name, row]) => [e(name), percent(row.precision), percent(row.recall), percent(row.f1), count(row.support)]))}<h3>Confusion matrix</h3>${table(['Actual / predicted', ...labels], matrixRows)}</section><section data-benchmark-part="limits"><h3>Model limitations</h3>${details(result.limitations ?? 'Synthetic held-out examples cannot establish production performance.')}</section>`;
+  const metrics = [
+    ['Macro F1', result.macro_f1],
+    ['False alarm rate', result.false_alarm_rate],
+    ['False repair suggestion rate', result.false_repair_suggestion_rate],
+  ];
+  const training = result.train_size ?? result.train_ids?.length;
+  const heldOut = result.test_size ?? result.test_ids?.length;
+  const metadata = [
+    result.seed != null ? `Seed ${result.seed}` : '',
+    finite(training) ? `${count(training)} training examples` : '',
+    finite(heldOut) ? `${count(heldOut)} held-out examples` : '',
+  ].filter(Boolean).join(' · ');
+  const cards = metrics.map(([name, value]) => metricCard(name, percent(value))).join('');
+  return `<section data-benchmark-part="summary">${cards}</section><section data-benchmark-part="metadata">${e(metadata)}</section><section data-benchmark-part="table">${table(['Class', 'Precision', 'Recall', 'F1', 'Support'], classes.map(([name, row]) => [e(name), percent(row.precision), percent(row.recall), percent(row.f1), count(row.support)]))}<h3>Confusion matrix</h3>${table(['Actual / predicted', ...labels], matrixRows)}</section><section data-benchmark-part="limits">${details(result.limitations ?? 'Synthetic held-out examples cannot establish production performance.')}</section>`;
 }
 export function renderComparison(comparison = {}) {
   const rows = list(comparison.rows);
@@ -253,5 +275,5 @@ export function renderComparison(comparison = {}) {
     return `<li>${/^https:\/\//i.test(url ?? '') ? `<a href="${e(url)}" target="_blank" rel="noopener noreferrer">${e(title)}</a>` : e(display(source))}</li>`;
   }).join('');
   const additional = entries(comparison).filter(([key]) => !['rows', 'sources', 'disclaimer'].includes(key));
-  return `<section data-comparison-part="matrix"><p>${e(comparison.disclaimer ?? 'Documentation comparison only. No live competitor trials were performed.')}</p>${table(fields.map(([, name]) => name), rows.map(row => fields.map(([key]) => details(row[key]))))}</section><section data-comparison-part="gaps">${additional.map(([key, value]) => `<h3>${e(label(key))}</h3>${details(value)}`).join('')}<h3>Documentation sources</h3><ul>${links}</ul></section>`;
+  return `<section data-comparison-part="matrix"><p class="comparison-disclaimer">${e(comparison.disclaimer ?? 'Documentation comparison only. No live competitor trials were performed.')}</p>${table(fields.map(([, name]) => name), rows.map(row => fields.map(([key]) => details(row[key]))))}</section><section data-comparison-part="gaps">${additional.map(([key, value]) => `<h3>${e(label(key))}</h3>${details(value)}`).join('')}<h3>Documentation sources</h3><ul>${links}</ul></section>`;
 }

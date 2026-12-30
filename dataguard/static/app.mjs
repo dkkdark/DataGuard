@@ -107,6 +107,10 @@ const incidentPath = id => `/api/incidents/${encodeURIComponent(id)}`;
 function announce(message, tone = 'info') {
   const banner = byId('status-banner');
   if (!banner) return;
+  if (state.snapshot && render.incompleteReporting(state.snapshot)) {
+    message = `Finance reporting is incomplete. Missing orders require source replay. ${message}`;
+    if (tone !== 'error') tone = 'warning';
+  }
   banner.hidden = false;
   banner.dataset.tone = tone;
   banner.classList.remove('error', 'success', 'warning', 'info');
@@ -268,7 +272,7 @@ function paint() {
   const nested = tooltip && chart?.contains(tooltip);
   html('timeseries-chart-box', render.renderTimeSeriesChart(snapshot.historical_runs));
   if (nested) chart.append(tooltip);
-  if (tooltip) tooltip.hidden = true;
+  repositionChartTooltip();
   html('lineage-graph-box', render.renderLineageGraph(snapshot.lineage));
   const nodes = snapshot.lineage?.nodes ?? [];
   const root = nodes.find(node => node.is_root_cause || node.status === 'root-cause');
@@ -279,11 +283,18 @@ function paint() {
   html('quarantined-table', render.renderQuarantinedTable(snapshot.quarantined_orders));
   paintIncident();
   syncOptions();
-  const health = incidents().some(item => item.status !== 'resolved') ? 'Attention required' : snapshot.exec_finance_kpi?.health_flag ?? 'Unknown';
+  const active = incidents().some(item => item.status !== 'resolved');
+  const incomplete = render.incompleteReporting(snapshot);
+  const health = incomplete ? (active ? 'Attention · Incomplete reporting' : 'Incomplete reporting')
+    : active ? 'Attention required' : snapshot.healthy === false ? 'Degraded' : snapshot.exec_finance_kpi?.health_flag ?? 'Unknown';
+  byId('global-health')?.classList.toggle('reporting-incomplete', incomplete);
   for (const id of ['data-revision', 'revision-badge', 'data-revision-badge']) if (byId(id)) byId(id).textContent = `Revision ${snapshot.revision}`;
   for (const id of ['global-health', 'health-status', 'global-health-status']) if (byId(id)) byId(id).textContent = health;
   const narrative = byId('narrative') ?? byId('diagnosis-narrative');
-  if (narrative) narrative.textContent = snapshot.narrative?.text ?? '';
+  const showNarrative = snapshot.narrative?.mode === 'ollama' && Boolean(snapshot.meta?.ollama_enabled && snapshot.narrative.text);
+  if (narrative) narrative.textContent = showNarrative ? snapshot.narrative.text : '';
+  const narrativePanel = byId('narrative-panel');
+  if (narrativePanel) narrativePanel.hidden = !showNarrative;
 }
 async function fetchSnapshot() {
   const snapshot = await request('/api/state');
@@ -433,8 +444,10 @@ function approve() {
   const body = { template_id: receipt.template_id, revision: receipt.revision };
   return mutate(() => request(`${incidentPath(incident.incident_id)}/apply`, body), 'Repair applied and monitoring rechecked.', { approval: true });
 }
-function tooltipFor(event) {
-  const point = event.target.closest?.('[data-run-id]');
+let focusedChartPoint = null;
+let hoveredChartPoint = null;
+
+function showTooltip(point) {
   const tooltip = byId('chart-tooltip');
   if (!point || !tooltip) return;
   const { runId, time, rows, revenue } = point.dataset;
@@ -445,9 +458,19 @@ function tooltipFor(event) {
   const left = Math.max(12, Math.min(rect.left + rect.width / 2 - tooltip.offsetWidth / 2, innerWidth - tooltip.offsetWidth - 12));
   const above = rect.top - tooltip.offsetHeight - 12;
   tooltip.style.left = `${left}px`;
-  tooltip.style.top = `${above > 8 ? above : rect.bottom + 12}px`;
+  const top = above > 8 ? above : rect.bottom + 12;
+  tooltip.style.top = `${Math.max(8, Math.min(top, innerHeight - tooltip.offsetHeight - 8))}px`;
+}
+function repositionChartTooltip() {
+  if (!hoveredChartPoint?.isConnected) hoveredChartPoint = null;
+  if (focusedChartPoint !== document.activeElement || !focusedChartPoint?.isConnected) focusedChartPoint = null;
+  const point = hoveredChartPoint ?? focusedChartPoint;
+  if (point) showTooltip(point);
+  else hideTooltip();
 }
 function hideTooltip() {
+  hoveredChartPoint = null;
+  focusedChartPoint = null;
   const tooltip = byId('chart-tooltip');
   if (tooltip) { tooltip.hidden = true; tooltip.style.display = 'none'; }
 }
@@ -552,10 +575,39 @@ function bind() {
     const csvUnchanged = () => fileSelection === submittedSelection && byId('csv-input')?.value === csv;
     mutate(() => request('/api/orders/csv', { csv_text: csv }), 'Orders ingested. Quality results refreshed.', { csvUnchanged, preferOpen: true });
   });
-  for (const event of ['pointerover', 'focusin']) on('timeseries-chart-box', event, tooltipFor);
-  for (const event of ['pointerout', 'focusout']) on('timeseries-chart-box', event, hideTooltip);
-  window.addEventListener('scroll', hideTooltip, true);
-  window.addEventListener('resize', hideTooltip);
+  on('timeseries-chart-box', 'focusin', event => {
+    const point = event.target.closest('[data-run-id]');
+    if (!point) return;
+    // A new keyboard selection takes precedence over a stationary pointer.
+    hoveredChartPoint = null;
+    focusedChartPoint = point;
+    point.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    showTooltip(point);
+  });
+  on('timeseries-chart-box', 'focusout', event => {
+    if (event.target !== focusedChartPoint) return;
+    focusedChartPoint = null;
+    repositionChartTooltip();
+  });
+  on('timeseries-chart-box', 'pointerover', event => {
+    const point = event.target.closest('[data-run-id]');
+    if (!point) return;
+    hoveredChartPoint = point;
+    showTooltip(point);
+  });
+  on('timeseries-chart-box', 'pointerout', event => {
+    const point = event.target.closest('[data-run-id]');
+    if (!point || point !== hoveredChartPoint || point.contains(event.relatedTarget)) return;
+    hoveredChartPoint = null;
+    repositionChartTooltip();
+  });
+  // Focus can scroll both the chart container and the document.
+  window.addEventListener('scroll', repositionChartTooltip, true);
+  window.addEventListener('resize', repositionChartTooltip);
+  on('lineage-graph-box', 'focusin', event => {
+    const node = event.target.closest('[data-node-id]');
+    if (node) node.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  });
   on('lineage-graph-box', 'click', event => {
     const node = event.target.closest('[data-node-id]');
     if (node) inspectNode(node.dataset.nodeId);
@@ -624,7 +676,7 @@ async function start() {
     const resizeGraph = () => {
       const svg = graph.querySelector('svg');
       if (!svg || !graph.clientWidth) return;
-      const narrow = graph.clientWidth < 450;
+      const narrow = svg.parentElement.clientWidth < 445;
       svg.style.minWidth = narrow ? '540px' : '0';
       svg.style.maxWidth = narrow ? 'none' : '100%';
       svg.style.width = narrow ? '540px' : '100%';
@@ -633,13 +685,14 @@ async function start() {
     new MutationObserver(resizeGraph).observe(graph, { childList: true });
   }
   const references = [
-    loadReference('/api/benchmark', render.renderBenchmark, 'benchmark', { summary: 'benchmark-summary', table: 'benchmark-table', limits: 'ml-limits-panel' }),
+    loadReference('/api/benchmark', render.renderBenchmark, 'benchmark', { summary: 'benchmark-summary', metadata: 'benchmark-metadata', table: 'benchmark-table', limits: 'ml-limits-panel' }),
     loadReference('/api/comparison', render.renderComparison, 'comparison', { matrix: 'comparison-matrix', gaps: 'comparison-gates-gaps' }),
   ];
   try {
     await hydrate(previous);
     const degraded = narrativeNotice();
-    announce(degraded || state.snapshot.narrative?.text || `Pipeline loaded at revision ${state.snapshot.revision}.`, degraded ? 'warning' : 'info');
+    const offline = state.snapshot.narrative?.mode === 'offline_deterministic' ? state.snapshot.narrative.text : '';
+    announce(degraded || offline || `Pipeline loaded at revision ${state.snapshot.revision}.`, degraded ? 'warning' : 'info');
   } catch (error) {
     report(error);
     const retry = document.createElement('button');

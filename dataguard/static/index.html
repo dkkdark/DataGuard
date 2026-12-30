@@ -77,6 +77,10 @@
     </header>
 
     <main id="workspace" tabindex="-1">
+      <section id="narrative-panel" class="panel panel-body" aria-labelledby="narrative-title" hidden>
+        <h2 id="narrative-title">Local Ollama summary</h2>
+        <p id="narrative" aria-live="polite"></p>
+      </section>
       <section id="view-overview" class="view active" aria-labelledby="overview-title">
         <div class="page-heading"><div><p class="eyebrow">Monitoring</p><h1 id="overview-title">Pipeline overview</h1></div></div>
         <div id="kpi-strip" class="kpi-strip" aria-label="Pipeline metrics"></div>
@@ -139,7 +143,8 @@
 
       <section id="view-benchmark" class="view" aria-labelledby="benchmark-title" hidden>
         <div class="page-heading"><div><p class="eyebrow">Offline diagnostics</p><h1 id="benchmark-title">ML benchmark</h1></div></div>
-        <div id="benchmark-summary" class="kpi-strip"></div>
+        <div id="benchmark-summary" class="kpi-strip" aria-label="Held-out performance"></div>
+        <p id="benchmark-metadata" class="caption"></p>
         <section class="panel"><div class="panel-heading"><h2>Held-out results</h2></div><div id="benchmark-table" class="scroll"></div></section>
         <section class="panel"><div class="panel-heading"><h2>Model limitations</h2></div><div id="ml-limits-panel" class="panel-body"></div></section>
       </section>
