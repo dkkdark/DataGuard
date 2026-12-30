@@ -7,6 +7,8 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from .remediation import _REBUILD as _MART_REBUILD
+
 
 class CSVValidationError(ValueError):
     def __init__(self, errors):
@@ -84,6 +86,7 @@ CREATE TABLE IF NOT EXISTS metrics_counters (
     metric_key TEXT PRIMARY KEY, metric_value INT
 );
 CREATE INDEX IF NOT EXISTS raw_batch_order ON raw_orders_ingest(batch_id, order_id);
+CREATE INDEX IF NOT EXISTS raw_order_id ON raw_orders_ingest(order_id);
 CREATE INDEX IF NOT EXISTS staged_order ON stg_orders_validated(order_id);
 CREATE INDEX IF NOT EXISTS staged_batch ON stg_orders_validated(batch_id);
 CREATE INDEX IF NOT EXISTS incident_status ON incidents(status, fault_type);
@@ -172,6 +175,17 @@ def init_db(db_path='data/dataguard.db'):
                 _seed(conn)
                 _audit(conn, 'pipeline_initialized', 'Seeded 150 orders in three batches',
                        {'orders': 150, 'batches': 3}, 'system')
+                conn.execute("INSERT INTO pipeline_meta VALUES ('reporting_version', '3')")
+            else:
+                version = conn.execute(
+                    "SELECT value FROM pipeline_meta WHERE key = 'reporting_version'"
+                ).fetchone()
+                if version is None or int(version[0]) < 3:
+                    # Commit the migration marker and derived reports together.
+                    rebuild_marts(conn)
+                    conn.execute('''INSERT INTO pipeline_meta(key, value)
+                                    VALUES ('reporting_version', '3')
+                                    ON CONFLICT(key) DO UPDATE SET value = excluded.value''')
         return conn
     except Exception:
         conn.close()
@@ -226,65 +240,17 @@ def _seed(conn):
 
 
 def rebuild_marts(conn):
-    """Recompute derived data inside the caller's transaction."""
-    conn.execute('DELETE FROM mart_daily_revenue')
-    conn.execute('DELETE FROM mart_customer_ltv')
-    conn.execute('DELETE FROM exec_finance_kpi')
-    incomplete = conn.execute('SELECT EXISTS(SELECT 1 FROM expected_batches '
-                              'WHERE delivered_rows < expected_min_rows)').fetchone()[0]
-    conn.execute('''
-        INSERT INTO mart_daily_revenue
-        SELECT substr(created_at, 1, 10), COUNT(*), COUNT(DISTINCT order_id),
-               COALESCE(SUM(CASE WHEN currency = 'USD'
-                                 THEN quantity * unit_price_cents ELSE 0 END), 0),
-               COALESCE(AVG(CASE WHEN currency = 'USD'
-                                 THEN quantity * unit_price_cents END), 0),
-               CASE WHEN COUNT(unit_price_cents) < COUNT(*) OR EXISTS (
-                   SELECT 1 FROM expected_batches eb
-                   WHERE eb.delivered_rows < eb.expected_min_rows
-                     AND substr(eb.expected_by, 1, 10) =
-                         substr(stg_orders_validated.created_at, 1, 10)
-               ) THEN 'incomplete' ELSE 'complete' END
-        FROM stg_orders_validated GROUP BY substr(created_at, 1, 10)
-    ''')
-    # Represent absent delivery days without creating source orders.
-    conn.execute('''
-        INSERT INTO mart_daily_revenue
-            (day, order_count, distinct_orders, gross_revenue_cents,
-             avg_order_cents, completeness_status)
-        SELECT DISTINCT substr(eb.expected_by, 1, 10), 0, 0, 0, 0, 'incomplete'
-        FROM expected_batches eb
-        WHERE eb.delivered_rows < eb.expected_min_rows
-          AND eb.expected_by IS NOT NULL
-          AND NOT EXISTS (
-              SELECT 1 FROM mart_daily_revenue daily
-              WHERE daily.day = substr(eb.expected_by, 1, 10)
-          )
-    ''')
-    conn.execute('''
-        INSERT INTO mart_customer_ltv
-        SELECT customer_id, COUNT(*),
-               COALESCE(SUM(CASE WHEN currency = 'USD'
-                                 THEN quantity * unit_price_cents ELSE 0 END), 0),
-               MAX(created_at)
-        FROM stg_orders_validated GROUP BY customer_id
-    ''')
-    conn.execute('''
-        INSERT INTO exec_finance_kpi
-        SELECT ?, COUNT(*),
-               COALESCE(SUM(CASE WHEN currency = 'USD'
-                                 THEN quantity * unit_price_cents ELSE 0 END), 0),
-               COALESCE(AVG(CASE WHEN currency = 'USD'
-                                 THEN quantity * unit_price_cents END), 0),
-               COUNT(DISTINCT customer_id),
-               CASE WHEN ? THEN 'incomplete'
-                    WHEN COUNT(*) != COUNT(DISTINCT order_id)
-                      OR COUNT(unit_price_cents) != COUNT(*)
-                      OR MIN(unit_price_cents) < 1 OR MAX(unit_price_cents) > 500000
-                      OR MIN(schema_valid) = 0 THEN 'degraded'
-                    ELSE 'healthy' END, ?
-        FROM stg_orders_validated
-    ''', ('finance', incomplete, _stamp(_now())))
+    """Rebuild the same verified financial population used by sandbox repairs."""
+    parameters = {'now': _stamp(_now())}
+    conn.execute('SAVEPOINT rebuild_marts')
+    try:
+        for statement in _MART_REBUILD:
+            conn.execute(statement, parameters)
+        conn.execute('RELEASE rebuild_marts')
+    except BaseException:
+        conn.execute('ROLLBACK TO rebuild_marts')
+        conn.execute('RELEASE rebuild_marts')
+        raise
 
 
 def _available_batch_id(conn, prefix):
@@ -298,20 +264,42 @@ def _available_batch_id(conn, prefix):
 
 
 def _drift(conn):
+    # Prefer a full eight-order example without crossing repair batch boundaries.
     rows = conn.execute('''
-        SELECT s.batch_id, s.order_id, s.unit_price_cents, r.payload_json
-        FROM stg_orders_validated s JOIN raw_orders_ingest r
-          ON r.batch_id = s.batch_id AND r.order_id = s.order_id
-        WHERE s.schema_valid = 1 AND s.currency = 'USD'
-          AND s.unit_price_cents BETWEEN 1 AND 500000
-        GROUP BY s.batch_id, s.order_id HAVING COUNT(*) = 1
-        ORDER BY s.stg_id DESC LIMIT 8
+        WITH eligible AS (
+            SELECT s.stg_id, s.batch_id, s.order_id, s.unit_price_cents,
+                   r.payload_json
+            FROM stg_orders_validated AS s
+            JOIN raw_orders_ingest AS r
+              ON r.batch_id = s.batch_id AND r.order_id = s.order_id
+            WHERE s.schema_valid = 1 AND s.currency = 'USD'
+              AND typeof(s.unit_price_cents) = 'integer'
+              AND s.unit_price_cents BETWEEN 1 AND 500000
+              AND trim(s.batch_id) <> '' AND trim(s.order_id) <> ''
+              AND NOT EXISTS (
+                  SELECT 1 FROM stg_orders_validated AS other
+                  WHERE other.order_id = s.order_id AND other.stg_id <> s.stg_id
+              )
+            GROUP BY s.stg_id
+            HAVING COUNT(*) = 1
+        ), chosen_batch AS (
+            SELECT batch_id FROM eligible
+            GROUP BY batch_id
+            ORDER BY MIN(COUNT(*), 8) DESC, MAX(stg_id) DESC
+            LIMIT 1
+        )
+        SELECT batch_id, order_id, unit_price_cents, payload_json
+        FROM eligible
+        WHERE batch_id = (SELECT batch_id FROM chosen_batch)
+        ORDER BY stg_id DESC LIMIT 8
     ''').fetchall()
     if not rows:
         raise ValueError('No eligible USD orders for schema drift')
     for batch, order, cents, payload in rows:
         legacy = f'{cents // 100}.{cents % 100:02d}'
         source = json.loads(payload or '{}')
+        if not isinstance(source, dict):
+            source = {}
         source.pop('unit_price_cents', None)
         source.pop('currency', None)
         source.update(legacy_price_usd=legacy, legacy_currency_code='USD')
@@ -323,7 +311,7 @@ def _drift(conn):
                      'schema_valid = ?, validation_note = ? '
                      'WHERE batch_id = ? AND order_id = ?',
                      (0, 'Legacy price field requires normalization', batch, order))
-    return {'order_ids': [row[1] for row in rows]}
+    return {'batch_id': rows[0][0], 'order_ids': [row[1] for row in rows]}
 
 
 def inject_fault(conn, fault_type):
@@ -519,6 +507,8 @@ def set_runtime_options(conn, clock_offset_minutes=None, ollama_enabled=None):
             if cursor.rowcount:
                 changed[key] = value
         if changed:
+            if 'clock_offset_minutes' in changed:
+                rebuild_marts(conn)
             bump_revision(conn)
             _audit(conn, 'runtime_options_changed', 'Updated monitoring settings', changed)
         revision = get_revision(conn)
