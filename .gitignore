@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.coverage
+htmlcov/
+
+# JavaScript development dependencies
+node_modules/
+npm-debug.log*
+
+# Local SQLite databases and WAL sidecars
+data/*.db*
+data/*.sqlite*
+
+# Local configuration and operating system files
+.env
+.env.*
+.DS_Store
+
+# Browser evidence belongs in the release.
+!evidence/
+!evidence/desktop.png
+!evidence/mobile.png
