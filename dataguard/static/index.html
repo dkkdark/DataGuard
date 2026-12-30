@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0F172A">
+  <title>DataGuard | Pipeline reliability</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./app.mjs"></script>
+</head>
+<body>
+  <a class="skip-link" href="#workspace">Skip to workspace</a>
+  <nav id="sidebar-nav" class="sidebar" aria-label="Workspace">
+    <div class="brand">
+      <svg id="brand-shield" viewBox="0 0 40 44" width="36" height="40" aria-hidden="true">
+        <path fill="#5EEAD4" d="M20 1 38 8 20 17 2 8Z"/>
+        <path fill="#14B8A6" d="M2 8 20 17 20 43 7 32 2 21Z"/>
+        <path fill="#0D9488" d="M38 8 20 17 20 43 33 32 38 21Z"/>
+        <path fill="#99F6E4" d="M2 8 13 13 7 32 2 21Z"/>
+        <path fill="#115E59" d="M38 8 27 13 33 32 38 21Z"/>
+        <path fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" d="m12 22 5 5 11-12"/>
+      </svg>
+      <span>DataGuard</span>
+    </div>
+    <div class="nav-caption">Workspace</div>
+    <div class="nav-links">
+      <button id="nav-overview" data-view="overview" aria-controls="view-overview" aria-current="page" class="nav-item active">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Overview
+      </button>
+      <button id="nav-incidents" data-view="incidents" aria-controls="view-incidents" class="nav-item">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 21h20L12 3Z M12 9v5m0 3v.2"/></svg>Incidents
+      </button>
+      <button id="nav-quality" data-view="quality" aria-controls="view-quality" class="nav-item">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="m7 9 2 2 3-4m2 3h3M7 16h10"/></svg>Data quality
+      </button>
+      <button id="nav-benchmark" data-view="benchmark" aria-controls="view-benchmark" class="nav-item">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18M8 17v-6m5 6V5m5 12V8"/></svg>ML benchmark
+      </button>
+      <button id="nav-comparison" data-view="comparison" aria-controls="view-comparison" class="nav-item">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16M3 9h18M6 13h3m6 0h3M6 16h3m6 0h3"/></svg>Comparison
+      </button>
+    </div>
+    <div class="sidebar-footer"><span class="nav-caption">Environment</span><strong>Local workspace</strong><span>SQLite · Orders pipeline</span></div>
+  </nav>
+
+  <div class="shell">
+    <header class="topbar" aria-label="Pipeline operations">
+      <div class="toolbar-row">
+        <button id="mobile-menu-toggle" aria-label="Toggle navigation" aria-controls="sidebar-nav" aria-expanded="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <div class="pipeline-name"><strong>Orders pipeline</strong><div class="pipeline-meta"><span id="global-health" aria-live="polite"></span><span id="data-revision" class="mono"></span></div></div>
+        <div class="fault-controls">
+          <select id="fault-select" aria-label="Fault to inject">
+            <option value="schema_drift">Schema drift</option>
+            <option value="duplicate_ids">Duplicate IDs</option>
+            <option value="missing_batch">Missing batch</option>
+            <option value="unusual_revenue">Unusual revenue</option>
+          </select>
+          <button id="btn-break-pipeline" class="primary"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 10-13h-8l1-7Z"/></svg>Break Pipeline</button>
+        </div>
+        <button id="btn-run-monitor"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/></svg>Recheck Monitoring</button>
+      </div>
+      <div class="toolbar-row settings">
+        <label for="clock-offset-select">Simulated time</label>
+        <select id="clock-offset-select">
+          <option value="0">Now</option>
+          <option value="60">+1 hour</option>
+          <option value="180">+3 hours</option>
+          <option value="360">+6 hours</option>
+          <option value="1440">+24 hours</option>
+        </select>
+        <label class="toggle"><input id="toggle-ollama" type="checkbox"> Local Ollama</label>
+        <button id="btn-reset-pipeline" class="quiet">Reset pipeline</button>
+      </div>
+      <div id="status-banner" role="status" aria-live="polite" aria-atomic="true"></div>
+    </header>
+
+    <main id="workspace" tabindex="-1">
+      <section id="view-overview" class="view active" aria-labelledby="overview-title">
+        <div class="page-heading"><div><p class="eyebrow">Monitoring</p><h1 id="overview-title">Pipeline overview</h1></div></div>
+        <div id="kpi-strip" class="kpi-strip" aria-label="Pipeline metrics"></div>
+        <div class="overview-grid">
+          <section class="panel chart-panel" aria-labelledby="revenue-title">
+            <div class="panel-heading"><h2 id="revenue-title">Revenue history</h2><span class="caption">Gross GMV · USD</span></div>
+            <div class="chart-wrap">
+              <div id="timeseries-chart-box" class="chart-box"></div>
+              <div id="chart-tooltip" role="tooltip" hidden></div>
+            </div>
+          </section>
+          <section class="panel" aria-labelledby="lineage-title">
+            <div class="panel-heading"><h2 id="lineage-title">Pipeline lineage</h2><span class="caption">Select a node to inspect</span></div>
+            <div id="lineage-graph-box" class="graph-box scroll"></div>
+            <div id="lineage-inspector" class="inspector scroll" aria-live="polite"></div>
+          </section>
+        </div>
+        <div class="overview-grid lower-grid">
+          <section class="panel" aria-labelledby="orders-title"><div class="panel-heading"><h2 id="orders-title">Recent orders</h2></div><div id="recent-orders-table" class="scroll"></div></section>
+          <section class="panel" aria-labelledby="audit-title"><div class="panel-heading"><h2 id="audit-title">Activity log</h2></div><div id="audit-feed" class="feed"></div></section>
+        </div>
+      </section>
+
+      <section id="view-incidents" class="view" aria-labelledby="incidents-title" hidden>
+        <div class="page-heading"><div><p class="eyebrow">Investigation</p><h1 id="incidents-title">Incidents</h1></div></div>
+        <div class="incident-layout">
+          <section class="panel incident-history"><div class="panel-heading"><h2>Incident history</h2></div><div id="incidents-list" class="incident-list"></div></section>
+          <section id="incident-walkthrough" class="panel walkthrough" aria-label="Incident investigation and recovery">
+            <section class="step"><h2><span class="step-number">1</span> Findings and diagnosis</h2><div id="incident-findings"></div></section>
+            <section class="step"><h2><span class="step-number">2</span> Source evidence and impact</h2><div id="incident-evidence" class="scroll"></div></section>
+            <section class="step">
+              <h2><span class="step-number">3</span> Validate a repair</h2>
+              <label for="template-select">SQL template</label>
+              <select id="template-select"></select>
+              <pre id="sql-preview" tabindex="0" aria-label="SQL preview"></pre>
+              <button id="btn-dry-run" disabled>Sandbox Dry-Run</button>
+              <div id="dry-run-diff" class="scroll" aria-live="polite"></div>
+            </section>
+            <section class="step"><h2><span class="step-number">4</span> Approve recovery</h2><p id="approval-reason" class="caption">Validate the repair against the current revision before approval.</p><button id="btn-approve-apply" class="primary" aria-describedby="approval-reason" disabled>Approve &amp; Apply Fix</button></section>
+          </section>
+        </div>
+      </section>
+
+      <section id="view-quality" class="view" aria-labelledby="quality-title" hidden>
+        <div class="page-heading"><div><p class="eyebrow">Data contracts</p><h1 id="quality-title">Data quality</h1></div></div>
+        <section class="panel"><div class="panel-heading"><h2>Monitoring checks</h2></div><div id="checks-table" class="scroll"></div></section>
+        <section class="panel"><div class="panel-heading"><h2>Quarantined orders</h2></div><div id="quarantined-table" class="scroll"></div></section>
+        <section class="panel upload-panel" aria-labelledby="upload-title">
+          <div class="panel-heading"><h2 id="upload-title">Import orders</h2><span class="caption">Local CSV</span></div>
+          <div class="panel-body form-stack">
+            <label for="csv-file-input">Choose a CSV file</label>
+            <input id="csv-file-input" type="file" accept=".csv,text/csv">
+            <label for="csv-input">Or paste CSV with a header row</label>
+            <textarea id="csv-input" rows="7" spellcheck="false" autocapitalize="off" aria-describedby="csv-validation-output"></textarea>
+            <button id="btn-upload-csv" class="primary">Import CSV</button>
+            <div id="csv-validation-output" class="scroll" aria-live="polite"></div>
+          </div>
+        </section>
+      </section>
+
+      <section id="view-benchmark" class="view" aria-labelledby="benchmark-title" hidden>
+        <div class="page-heading"><div><p class="eyebrow">Offline diagnostics</p><h1 id="benchmark-title">ML benchmark</h1></div></div>
+        <div id="benchmark-summary" class="kpi-strip"></div>
+        <section class="panel"><div class="panel-heading"><h2>Held-out results</h2></div><div id="benchmark-table" class="scroll"></div></section>
+        <section class="panel"><div class="panel-heading"><h2>Model limitations</h2></div><div id="ml-limits-panel" class="panel-body"></div></section>
+      </section>
+
+      <section id="view-comparison" class="view" aria-labelledby="comparison-title" hidden>
+        <div class="page-heading"><div><p class="eyebrow">Documentation review</p><h1 id="comparison-title">Workflow comparison</h1></div></div>
+        <section class="panel"><div class="panel-heading"><h2>Schema drift from detection to replay</h2></div><div id="comparison-matrix" class="scroll"></div></section>
+        <section class="panel"><div class="panel-heading"><h2>Acceptance gates, effort and gaps</h2></div><div id="comparison-gates-gaps" class="panel-body"></div></section>
+      </section>
+      <noscript>Enable JavaScript to inspect the pipeline and run monitoring.</noscript>
+    </main>
+  </div>
+</body>
+</html>
