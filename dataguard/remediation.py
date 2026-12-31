@@ -68,7 +68,11 @@ _REPAIRS = {
 # Keep monetary aggregates in a single currency and preserve missing days.
 _VERIFIED = "schema_valid = 1 AND unit_price_cents IS NOT NULL AND currency = 'USD'"
 _INCOMPLETE_BATCH = """(resolution_state = 'quarantined_missing_source'
-    OR (resolution_state = 'open' AND expected_min_rows > 0 AND delivered_rows = 0))"""
+    OR (resolution_state = 'open'
+        AND delivered_rows < expected_min_rows
+        AND julianday(expected_by) <= julianday(:now,
+            COALESCE((SELECT value FROM pipeline_meta
+                      WHERE key = 'clock_offset_minutes'), '0') || ' minutes')))"""
 _REBUILD = (
     'DELETE FROM mart_daily_revenue',
     '''INSERT INTO mart_daily_revenue
