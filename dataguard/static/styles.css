@@ -130,8 +130,21 @@ tbody tr:hover { background: #F0FDFA; }
 .chart-wrap { position: relative; padding: 14px; }
 .chart-box { min-height: 220px; min-width: 0; max-width: 100%; overflow-x: auto; overscroll-behavior-inline: contain; }
 .chart-box svg, .graph-box svg { display: block; width: 100%; max-width: 100%; height: auto; }
-.chart-box svg { min-width: 500px; }
-.chart-box svg text { font-family: var(--mono); font-size: 16px; }
+.chart-box { container-type: inline-size; }
+.chart-box svg text { font-family: var(--mono); font-size: 17px; }
+.chart-box small { display: block; text-align: center; }
+@container (max-width: 500px) {
+  .chart-box svg text { font-size: clamp(20px, 24px, 28px); }
+  .chart-box .revenue-title { transform: translateY(-8px); }
+  .chart-box .date-tick { transform: translateY(14px); }
+  .chart-box .date-title { transform: translateY(22px); }
+  .chart-box .chart-point { r: 10px; stroke-width: 3px; }
+  .chart-box .chart-point:focus-visible { stroke-width: 5px; }
+  .chart-box svg polyline { stroke-width: 4px; }
+}
+@container (max-width: 330px) {
+  .chart-box svg text { font-size: 27px; }
+}
 .graph-box svg text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; font-size: 17px; }
 .graph-box .lineage-node[aria-pressed=true] rect { stroke-width: 3px; }
 .graph-box .lineage-node:focus-visible rect { stroke: var(--navy); stroke-width: 4px; }

@@ -100,15 +100,15 @@ export function renderTimeSeriesChart(historicalRuns = []) {
   const y = value => 194 - (value - min) * 164 / (max - min);
   const grid = Array.from({ length: 5 }, (_, index) => {
     const value = min + (max - min) * index / 4;
-    return `<line class="grid-tick" x1="78" x2="650" y1="${y(value)}" y2="${y(value)}" stroke="#CBD5E1"/><text x="70" y="${y(value) + 4}" text-anchor="end">${e(count(value / 100))}</text>`;
+    return `<line class="grid-tick" x1="78" x2="650" y1="${y(value)}" y2="${y(value)}" stroke="#CBD5E1"/><text class="revenue-tick" x="70" y="${y(value) + 4}" text-anchor="end">${e(count(value / 100))}</text>`;
   }).join('');
-  const ticks = [...new Set([0, Math.round((runs.length - 1) / 3), Math.round((runs.length - 1) * 2 / 3), runs.length - 1])].map(index => `<text x="${x(index)}" y="214" text-anchor="middle">${e(String(runs[index].run_ts ?? '').slice(5, 10) || index + 1)}</text>`).join('');
+  const ticks = [...new Set([0, Math.round((runs.length - 1) / 3), Math.round((runs.length - 1) * 2 / 3), runs.length - 1])].map(index => `<text class="date-tick" x="${x(index)}" y="220" text-anchor="middle">${e(String(runs[index].run_ts ?? '').slice(5, 10) || index + 1)}</text>`).join('');
   const points = runs.map((run, index) => {
     const value = values[index];
     const description = `${run.run_id} · ${run.run_ts} · ${run.row_count} rows · ${formatCurrencyCents(value)}`;
     return `<circle class="chart-point" tabindex="0" role="img" aria-label="${e(description)}" data-run-id="${e(run.run_id)}" data-time="${e(run.run_ts)}" data-rows="${e(run.row_count)}" data-revenue="${e(value)}" cx="${x(index)}" cy="${y(value)}" r="5" fill="${Math.abs(value - center) > radius ? '#B45309' : '#0F766E'}" stroke="white" stroke-width="2"><title>${e(description)}</title></circle>`;
   }).join('');
-  return `<svg class="timeseries-chart" viewBox="-48 -8 744 264" width="100%" role="group" aria-label="Historical gross revenue by run" style="${numeric};font-size:12px;fill:#475569"><text x="78" y="16">Revenue (USD)</text>${grid}<rect class="baseline-band" x="78" y="${y(center + radius)}" width="572" height="${Math.max(1, y(center - radius) - y(center + radius))}" fill="#0D9488" opacity="0.16"/><line x1="78" x2="650" y1="${y(center)}" y2="${y(center)}" stroke="#0F766E" stroke-dasharray="4 4"/><polyline points="${values.map((value, index) => `${x(index)},${y(value)}`).join(' ')}" stroke="#0F766E" stroke-width="2.5" fill="none" stroke-linejoin="round"/>${points}${ticks}<text x="364" y="238" text-anchor="middle">Run date</text></svg><small>Median ${e(formatCurrencyCents(center))} · Band ±3 scaled MAD · ${runs.length} runs</small>`;
+  return `<svg class="timeseries-chart" viewBox="-88 -32 790 328" width="100%" role="group" aria-label="Historical gross revenue by run" style="${numeric};font-size:12px;fill:#475569"><text class="revenue-title" x="78" y="6">Revenue (USD)</text>${grid}<rect class="baseline-band" x="78" y="${y(center + radius)}" width="572" height="${Math.max(1, y(center - radius) - y(center + radius))}" fill="#0D9488" opacity="0.16"/><line x1="78" x2="650" y1="${y(center)}" y2="${y(center)}" stroke="#0F766E" stroke-dasharray="4 4"/><polyline points="${values.map((value, index) => `${x(index)},${y(value)}`).join(' ')}" stroke="#0F766E" stroke-width="2.5" fill="none" stroke-linejoin="round"/>${points}${ticks}<text class="date-title" x="364" y="250" text-anchor="middle">Run date</text></svg><small>Median ${e(formatCurrencyCents(center))} · Band ±3 scaled MAD · ${runs.length} runs</small>`;
 }
 const positions = { raw_orders_ingest: [92, 110], stg_orders_validated: [280, 110], mart_daily_revenue: [468, 54], mart_customer_ltv: [468, 166], exec_finance_kpi: [656, 110] };
 function nodeStatus(node) {
