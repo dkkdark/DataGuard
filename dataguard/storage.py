@@ -16,6 +16,7 @@ class CSVValidationError(ValueError):
         super().__init__('CSV validation failed')
 
 
+_REPORTING_VERSION = 4
 _FIELDS = ('order_id', 'customer_id', 'sku', 'quantity', 'unit_price_cents',
            'currency', 'status', 'created_at')
 _METRICS = ('faults_injected', 'monitoring_runs', 'incidents_opened',
@@ -175,17 +176,19 @@ def init_db(db_path='data/dataguard.db'):
                 _seed(conn)
                 _audit(conn, 'pipeline_initialized', 'Seeded 150 orders in three batches',
                        {'orders': 150, 'batches': 3}, 'system')
-                conn.execute("INSERT INTO pipeline_meta VALUES ('reporting_version', '3')")
+                conn.execute("INSERT INTO pipeline_meta VALUES ('reporting_version', ?)",
+                             (str(_REPORTING_VERSION),))
             else:
                 version = conn.execute(
                     "SELECT value FROM pipeline_meta WHERE key = 'reporting_version'"
                 ).fetchone()
-                if version is None or int(version[0]) < 3:
+                if version is None or int(version[0]) < _REPORTING_VERSION:
                     # Commit the migration marker and derived reports together.
                     rebuild_marts(conn)
                     conn.execute('''INSERT INTO pipeline_meta(key, value)
-                                    VALUES ('reporting_version', '3')
-                                    ON CONFLICT(key) DO UPDATE SET value = excluded.value''')
+                                    VALUES ('reporting_version', ?)
+                                    ON CONFLICT(key) DO UPDATE SET value = excluded.value''',
+                                 (str(_REPORTING_VERSION),))
         return conn
     except Exception:
         conn.close()

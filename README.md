@@ -60,7 +60,9 @@ The survivor check examines every staged copy of a targeted order. It refuses to
 
 ### Interpret incomplete reporting
 
-The missing-batch repair changes the expectation to `quarantined_missing_source`. It leaves raw and staged orders untouched. The daily revenue mart marks the date of `expected_by` incomplete, retaining any existing revenue for that day. If the date has no verified orders, the mart creates an incomplete day with zero orders and zero GMV.
+When an open batch reaches its deadline with fewer rows than expected, reporting marks the UTC date of `expected_by` and the finance KPI **incomplete**. This applies to both zero and partial deliveries. The deadline accounts for the simulated clock offset. Verified revenue already received remains in the totals. A day without verified orders appears with zero orders and zero GMV.
+
+Only zero-row deliveries qualify for missing-source quarantine. The repair changes the expectation to `quarantined_missing_source` and leaves raw and staged orders untouched. Partial deliveries remain open for upstream reconciliation.
 
 After quarantine, all monitored checks can pass while `exec_finance_kpi.health_flag` remains `incomplete`. The global status, overview KPI, sandbox result and monitoring narrative communicate that distinction. Rechecking or reloading does not restore missing revenue. DataGuard refuses to synthesize source rows and has no automated upstream replay connector.
 
@@ -114,6 +116,12 @@ AND currency = 'USD'
 Gross verified GMV sums `quantity * unit_price_cents` in integer cents. Total orders counts qualifying rows, active customers counts distinct customer IDs and average order value averages the qualifying row amounts. Daily and customer totals should each reconcile to the finance KPI. EUR and GBP orders remain available for inspection without contributing to USD totals.
 
 **Verified** describes this reporting population. Duplicate rows and non-null price outliers can still inflate GMV until repaired. The reporting filter does not independently enforce quantity bounds, uniqueness, price bounds or payment status. Review the monitoring checks alongside financial totals. Gross GMV excludes no rows based on refunds or settlement status.
+
+### Reporting upgrades
+
+New databases start with `reporting_version` 4. On startup, an existing database with an earlier or missing reporting marker automatically rebuilds daily revenue, customer lifetime value and the finance KPI using the shared reporting SQL. This corrects previously cached healthy flags for overdue partial batches even when the latest monitoring revision is current.
+
+The rebuild and version marker commit in one SQLite transaction. If either fails, startup stops and the previous reports and marker remain intact. Correct the underlying error and restart to retry. Once upgraded, initialization skips the migration on subsequent launches. The upgrade preserves the data revision, source and staged orders, batch expectations, incidents, evidence, receipts, checks, audit history and counters without reseeding.
 
 ### Monitoring contracts
 
@@ -299,6 +307,6 @@ Competitor plan availability, permissions, verification coverage and replay auto
 
 DataGuard targets a single user on one machine. SQLite operations are serialized by the server, snapshots are read into memory and monitoring runs on demand or after mutations. There is no background scheduler, distributed locking, automatic failover, retention service or production warehouse connector. Historical reference runs are synthetic. Audit records are local and are not tamper-proof.
 
-**Partial deliveries remain a reporting limitation.** The public demo creates complete batches or a simulated zero-row delivery. Monitoring can detect an overdue batch with a positive delivery count below its minimum, but the shared reporting SQL currently marks only open zero-row expectations and quarantined missing sources incomplete. A partially delivered batch introduced outside the public workflow can therefore have a failed completeness check alongside a finance flag that appears healthy. Automated missing-source quarantine is restricted to zero deliveries. Reconcile partial deliveries upstream and review the underlying counts before relying on financial completeness.
+**Upstream replay requires manual reconciliation.** The public demo creates complete batches or a simulated zero-row delivery. For an overdue partial delivery, compare received order IDs and counts with the producer's batch manifest, recover genuine missing records upstream and reconcile the original batch expectation. A separate CSV import creates a new batch and cannot close an existing shortfall. After upstream reconciliation, rebuild reporting and recheck monitoring. Confirm the affected day, finance flag and verified GMV before relying on the totals. DataGuard provides no automated replay or partial-batch completion workflow.
 
 Keep separate databases for experiments that need independent evidence. Back up important work using a consistent SQLite backup or after shutting down the application. Do not copy only the main database file while WAL writes are active.
