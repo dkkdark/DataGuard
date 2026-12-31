@@ -162,8 +162,7 @@ export function renderIncidentList(incidents = [], selectedId) {
   if (!list(incidents).length) return empty('No incidents recorded.');
   return incidents.map(incident => `<button type="button" class="incident-item${incident.incident_id === selectedId ? ' active' : ''}" data-incident-id="${e(incident.incident_id)}" aria-pressed="${incident.incident_id === selectedId}"><strong>${e(incidentTitle(incident))}</strong> ${badge(incident.status)}<br><small style="${numeric};overflow-wrap:anywhere">${timestamp(incident.created_at)}<br>${identifier(incident.incident_id)}</small></button>`).join('');
 }
-export function renderDryRunDiff(receipt, approvalRestriction = '') {
-  if (!receipt) return empty('Run the sandbox to compare the proposed changes.');
+function receiptChanges(receipt) {
   const before = receipt.before?.exec_finance_kpi ?? {};
   const after = receipt.after?.exec_finance_kpi ?? {};
   function change(name, a, b, currency = false) {
@@ -174,6 +173,12 @@ export function renderDryRunDiff(receipt, approvalRestriction = '') {
   const rows = entries(receipt.table_diffs).map(([name, diff]) => change(name, diff.before ?? diff.before_count, diff.after ?? diff.after_count));
   const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])];
   const kpis = keys.filter(key => !['updated_at', 'kpi_id'].includes(key)).map(key => change(key === 'total_gmv_cents' ? 'Total GMV' : label(key.replace(/_cents$/, '')), before[key], after[key], key.endsWith('_cents')));
+  return [...rows, ...kpis];
+}
+const diffHeadings = ['Table / KPI', 'Before', 'After', 'Change'];
+export function renderDryRunDiff(receipt, approvalRestriction = '') {
+  if (!receipt) return empty('Run the sandbox to compare the proposed changes.');
+  const changes = receiptChanges(receipt);
   const checks = receipt.post_checks?.checks ?? receipt.post_checks;
   const valid = receipt.valid_for_approval === true;
   const verdict = !valid
@@ -189,9 +194,9 @@ export function renderDryRunDiff(receipt, approvalRestriction = '') {
   }[tone];
   const results = list(checks);
   const passed = results.filter(check => check.status === 'pass').length;
-  const changed = [...rows, ...kpis].filter(row => !row[3].includes('class="unchanged"') && (row[3] !== '—' || row[1].replace('diff-before', '') !== row[2].replace('diff-after', '')));
-  const unchanged = [...rows, ...kpis].filter(row => !changed.includes(row));
-  const headings = ['Table / KPI', 'Before', 'After', 'Change'];
+  const changed = changes.filter(row => !row[3].includes('class="unchanged"') && (row[3] !== '—' || row[1].replace('diff-before', '') !== row[2].replace('diff-after', '')));
+  const unchanged = changes.filter(row => !changed.includes(row));
+  const headings = diffHeadings;
   return `<section class="sandbox-result"><strong>Sandbox · Revision ${e(receipt.revision)}</strong><p class="sandbox-verdict ${tone}" role="${valid ? 'status' : 'alert'}" style="display:block;margin:8px 0 12px;padding:10px 12px;border:1px solid ${border};border-radius:6px;background:${background};color:${ink};font-weight:600;line-height:1.5;overflow-wrap:anywhere">${e(verdict)}</p>${incompleteReporting(receipt.after) ? '<p class="reporting-note warning">Finance reporting remains incomplete. Source replay is required to restore missing orders.</p>' : ''}${table(headings, changed, 'No row count or KPI changes reported.', 'diff-table')}${unchanged.length ? disclosure(`Unchanged values (${unchanged.length})`, table(headings, unchanged, '', 'diff-table'), 'unchanged-values') : ''}${disclosure(`Post-checks${results.length ? ` · ${passed}/${results.length} passed` : ''}`, renderQualityChecks(results), 'post-checks')}${sqlPreview(receipt.sql ?? 'No SQL was recorded.')}</section>`;
 }
 export function templateOptions(templates) {
@@ -205,7 +210,106 @@ function contributions(diagnosis) {
   const max = Math.max(0.000001, ...values.map(([, value]) => Math.abs(Number(value))));
   return values.map(([name, value]) => `<div class="feature-contribution"><span>${e(label(name))}</span> <meter min="0" max="${max}" value="${Math.abs(Number(value))}"></meter> <code>${e(count(value))}</code></div>`).join('');
 }
-export function renderIncidentWalkthrough(incident, templates = [], revision, selectedTemplate, suppliedReceipt, approvalRestriction = '') {
+function completeHistoricalReceipt(receipt, event) {
+  const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const text = value => typeof value === 'string' && value.trim().length > 0;
+  const rowCount = value => Number.isSafeInteger(value) && value >= 0;
+  if (!record(receipt) || receipt.incident_id !== event.incident_id
+      || !Number.isInteger(receipt.revision) || receipt.revision !== event.revision
+      || !text(receipt.template_id) || !text(receipt.sql)
+      || typeof receipt.valid_for_approval !== 'boolean'
+      || (!receipt.valid_for_approval && !text(receipt.blocked_reason))) return false;
+
+  const targets = receipt.targets;
+  if (Array.isArray(targets)) {
+    if (!targets.length && receipt.valid_for_approval) return false;
+    const missingBatch = receipt.template_id === 'quarantine_missing_source_batch';
+    for (const target of targets) {
+      if (!record(target) || !text(target.batch_id)) return false;
+      if (missingBatch) {
+        if (target.stg_id !== null || target.order_id !== null) return false;
+      } else if (!Number.isSafeInteger(target.stg_id) || target.stg_id <= 0 || !text(target.order_id)) {
+        return false;
+      }
+    }
+  } else if (!record(targets) || !text(targets.batch_id) || !Array.isArray(targets.order_ids)
+      || !targets.order_ids.every(text)) return false;
+
+  for (const snapshot of [receipt.before, receipt.after]) {
+    const kpi = snapshot?.exec_finance_kpi;
+    if (!record(kpi) || !rowCount(kpi.total_orders) || !Number.isFinite(kpi.total_gmv_cents)) return false;
+    if (snapshot.mart_daily_revenue != null && (!Array.isArray(snapshot.mart_daily_revenue)
+        || !snapshot.mart_daily_revenue.every(record))) return false;
+  }
+  if (!record(receipt.table_diffs) || !Object.keys(receipt.table_diffs).length) return false;
+  for (const diff of Object.values(receipt.table_diffs)) {
+    if (!record(diff) || !rowCount(diff.before ?? diff.before_count)
+        || !rowCount(diff.after ?? diff.after_count)) return false;
+  }
+  const checks = receipt.post_checks?.checks ?? receipt.post_checks;
+  return Array.isArray(checks) && checks.length > 0 && checks.every(check =>
+    record(check) && text(check.check_name ?? check.name) && ['pass', 'fail'].includes(check.status));
+}
+function historicalDecision(event, options) {
+  const identity = `Event #${event.event_id} · Revision ${event.revision}`;
+  const recorded = `<small>${timestamp(event.created_at)} · ${identifier(event.incident_id)}</small>`;
+  const summary = `<article style="padding-block:8px"><strong>${e(identity)}</strong><br>${recorded}<p>${e(event.summary)}</p></article>`;
+  const receipt = field(event, 'details')?.receipt;
+  if (!completeHistoricalReceipt(receipt, event)) return summary;
+  try {
+    return historicalReceiptDisclosure(event, receipt, options, identity, recorded);
+  } catch {
+    // Isolate malformed archived evidence from the active investigation.
+    return summary;
+  }
+}
+function historicalTargetScope(targets) {
+  if (!Array.isArray(targets)) {
+    return `<div class="mono" style="overflow-wrap:anywhere">${details(targets)}</div>`;
+  }
+  if (!targets.length) return empty('No targets were selected for this blocked sandbox attempt.');
+  if (targets[0].stg_id === null) {
+    return `<p class="caption">Missing source delivery. No staging rows or order IDs were available.</p>${table(['Batch ID'], targets.map(target => [e(target.batch_id)]))}`;
+  }
+  return table(['Batch ID', 'Staging ID', 'Order ID'], targets.map(target => [
+    e(target.batch_id), e(target.stg_id), e(target.order_id),
+  ]));
+}
+function historicalReceiptDisclosure(event, receipt, options, identity, recorded) {
+  const key = `historical-${event.event_id}`;
+  const template = options.find(item => item.id === receipt.template_id);
+  const name = template?.label || template?.name || template?.title || label(receipt.template_id);
+  const passed = receipt.valid_for_approval;
+  const verdict = passed ? 'Passed' : 'Blocked';
+  const targets = receipt.targets;
+  const checks = list(receipt.post_checks?.checks ?? receipt.post_checks);
+  const scope = historicalTargetScope(targets);
+  const sql = `<pre id="${e(key)}-sql" tabindex="0" aria-label="Recorded SQL for event ${e(event.event_id)}" style="max-height:24rem;overflow:auto"><code>${e(receipt.sql || 'No SQL was recorded.')}</code></pre>`;
+  const body = `<div style="min-width:0;padding:10px 0 12px">
+    ${recorded}
+    <p style="margin-block:8px"><span class="badge ${passed ? 'healthy' : 'critical'}">${verdict}</span> <code>${e(receipt.template_id)}</code></p>
+    ${receipt.blocked_reason ? `<p class="reporting-note warning">${e(receipt.blocked_reason)}</p>` : ''}
+    ${disclosure('Target scope', scope, `${key}-scope`)}
+    ${disclosure('Recorded SQL', sql, `${key}-sql`)}
+    <h3 style="margin-block:12px 6px">Financial and row changes</h3>
+    ${table(diffHeadings, receiptChanges(receipt), 'No row count or KPI changes recorded.', 'diff-table')}
+    ${incompleteReporting(receipt.after) ? '<p class="reporting-note warning">Finance reporting remained incomplete in this simulation.</p>' : ''}
+    ${disclosure(`Post-checks (${checks.length})`, renderQualityChecks(checks), `${key}-checks`)}
+  </div>`;
+  return disclosure(`${identity} · ${verdict} · ${name}`, body, key);
+}
+function sandboxHistory(events, incidentId, options) {
+  const decisions = list(events)
+    .filter(event => event.event_type === 'dry_run' && event.incident_id === incidentId)
+    .sort((a, b) => b.event_id - a.event_id);
+  if (!decisions.length) return '';
+  return `<section aria-label="Sandbox history" style="min-width:0;border-top:1px solid #CBD5E1;padding-top:12px">
+    <h3>Sandbox history (${decisions.length})</h3>
+    <p class="caption">Read-only decisions · Newest first</p>
+    ${decisions.map(event => historicalDecision(event, options)).join('')}
+  </section>`;
+}
+export function renderIncidentWalkthrough(incident, templates = [], revision, selectedTemplate, suppliedReceipt, approvalRestriction = '', auditEvents = []) {
   if (!incident) return empty('Select an incident to inspect findings and recovery options.');
   const evidence = field(incident, 'evidence') ?? {};
   const diagnosis = field(incident, 'ml_diagnosis') ?? {};
@@ -240,8 +344,8 @@ export function renderIncidentWalkthrough(incident, templates = [], revision, se
   const preview = matching ? '' : sqlPreview(resolved ? 'No historical SQL was recorded.' : choice?.sql ?? choice?.sql_preview ?? (available ? 'SQL will be returned by sandbox validation.' : 'No SQL available.'));
   const diff = matching ? renderDryRunDiff(matching, restriction) : resolved ? empty('No sandbox receipt was recorded for this incident.') : available ? renderDryRunDiff(null) : '';
   const history = resolved ? `<p>${incident.resolved_revision != null ? `Resolved at revision <strong>${e(incident.resolved_revision)}</strong>` : 'Resolved'} · ${timestamp(incident.updated_at)}</p>${incident.resolution_summary ? `<p>${e(incident.resolution_summary)}</p>` : ''}` : '';
-  const approval = `${history}<p id="approval-reason" style="margin:6px 0 10px">${e(reason || `Validated against revision ${revision}. Approval applies this exact template.`)}</p><button type="button" id="btn-approve-apply" aria-describedby="approval-reason" ${reason ? 'disabled' : ''}>Approve &amp; Apply Fix</button>`;
-  return `<div class="panel-body" data-walkthrough-id="${e(incident.incident_id)}" style="min-width:0;max-width:100%;overflow-wrap:anywhere;${numeric}"><header style="margin-bottom:12px"><h2 style="margin:0 0 6px">${e(incidentTitle(incident))}</h2>${badge(incident.status)} ${incident.severity ? badge(incident.severity) : ''} ${identifier(incident.incident_id)} · ${timestamp(incident.created_at)}</header>${step('1. Findings', findings)}${step('2. Source and downstream impact', source)}${step('3. Inspect and validate SQL', `${selector}${preview}<div id="dry-run-diff">${diff}</div>`)}${step(resolved ? '4. Recovery history' : '4. Approve recovery', approval)}</div>`;
+  const approval = `${history}<p id="approval-reason" style="margin:6px 0 10px">${e(reason || `Validated against revision ${revision}. Approval applies this exact template.`)}</p><button type="button" id="btn-approve-apply" aria-describedby="approval-reason" ${reason ? 'disabled' : ''}>${reason ? 'Approval unavailable' : 'Approve &amp; Apply Fix'}</button>`;
+  return `<div class="panel-body" data-walkthrough-id="${e(incident.incident_id)}" style="min-width:0;max-width:100%;overflow-wrap:anywhere;${numeric}"><header style="margin-bottom:12px"><h2 style="margin:0 0 6px">${e(incidentTitle(incident))}</h2>${badge(incident.status)} ${incident.severity ? badge(incident.severity) : ''} ${identifier(incident.incident_id)} · ${timestamp(incident.created_at)}</header>${step('1. Findings', findings)}${step('2. Source and downstream impact', source)}${step('3. Inspect and validate SQL', `${selector}${preview}<div id="dry-run-diff">${diff}</div>`)}${step(resolved ? '4. Recovery history' : '4. Approve recovery', approval)}${sandboxHistory(auditEvents, incident.incident_id, options)}</div>`;
 }
 export function renderBenchmark(result = {}) {
   const classes = Array.isArray(result.per_class) ? result.per_class.map(row => [row.label ?? row.class ?? row.fault_type, row]) : entries(result.per_class);

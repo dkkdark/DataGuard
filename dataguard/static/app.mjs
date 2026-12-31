@@ -238,7 +238,12 @@ function paintIncident() {
   const snapshot = state.snapshot;
   if (!snapshot) return;
   html('incidents-list', render.renderIncidentList(incidents(), state.incidentId));
-  html('incident-walkthrough', render.renderIncidentWalkthrough(selectedIncident(), snapshot.templates, snapshot.revision, state.templateId, state.receipt, approvalRestriction()));
+  const auditEvents = (snapshot.audit_events ?? []).filter(event =>
+    event.event_type === 'dry_run' && event.incident_id === state.incidentId);
+  html('incident-walkthrough', render.renderIncidentWalkthrough(
+    selectedIncident(), snapshot.templates, snapshot.revision, state.templateId,
+    state.receipt, approvalRestriction(), auditEvents,
+  ));
 }
 function inspectNode(id) {
   const snapshot = state.snapshot;
