@@ -569,7 +569,8 @@ def dry_run_remediation(conn, incident_id, template_id, validator_fn=None):
         _audit(conn, incident_id, receipt['revision'], 'dry_run',
                receipt['blocked_reason'] or 'Sandbox validation passed',
                {'template_id': template_id, 'valid_for_approval': receipt['valid_for_approval'],
-                'table_diffs': receipt['table_diffs']})
+                'table_diffs': receipt['table_diffs'],
+                'receipt': receipt})
     return receipt
 
 
